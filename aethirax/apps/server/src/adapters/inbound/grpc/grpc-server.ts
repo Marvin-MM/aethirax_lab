@@ -244,7 +244,7 @@ export async function createGrpcServer(
   port: number,
   config: GrpcServerConfig,
   handlers: GrpcHandlers,
-): Promise<grpc.Server> {
+): Promise<{ server: grpc.Server; port: number }> {
   const proto = loadProto();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const authPackage = (proto as any)['auth'] as {
@@ -414,7 +414,7 @@ export async function createGrpcServer(
 
   const credentials = buildCredentials(config);
 
-  return new Promise<grpc.Server>((resolve, reject) => {
+  return new Promise<{ server: grpc.Server; port: number }>((resolve, reject) => {
     server.bindAsync(`0.0.0.0:${port}`, credentials, (error, boundPort) => {
       if (error) {
         logger.fatal({ error }, '[gRPC] Failed to bind server');
@@ -422,7 +422,21 @@ export async function createGrpcServer(
         return;
       }
       logger.info({ port: boundPort, mtls: !!(config.tlsCertPath && config.tlsKeyPath) }, '[gRPC] Server bound and listening');
-      resolve(server);
+      resolve({ server, port: boundPort });
+    });
+  });
+}
+
+/** Stops accepting new calls and waits (bounded) for in-flight calls to finish. */
+export function shutdownGrpcServer(server: grpc.Server, timeoutMs = 10_000): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      server.forceShutdown();
+      resolve();
+    }, timeoutMs);
+    server.tryShutdown(() => {
+      clearTimeout(timer);
+      resolve();
     });
   });
 }

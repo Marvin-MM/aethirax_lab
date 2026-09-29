@@ -101,7 +101,7 @@ async function bootstrap() {
 
   // Step 6: Start gRPC server
   // Defer gRPC import to avoid loading proto unnecessarily in tests
-  const { createGrpcServer } = await import('./adapters/inbound/grpc/grpc-server.js');
+  const { createGrpcServer, shutdownGrpcServer } = await import('./adapters/inbound/grpc/grpc-server.js');
   const { createGrpcHandlers } = await import('./adapters/inbound/grpc/grpc-handlers.js');
 
   const grpcHandlers = createGrpcHandlers(container);
@@ -115,7 +115,7 @@ async function bootstrap() {
   const methodScopes = env.GRPC_METHOD_SCOPES_JSON
     ? JSON.parse(env.GRPC_METHOD_SCOPES_JSON) as Record<string, string[]>
     : undefined;
-  await createGrpcServer(
+  const { server: grpcServer } = await createGrpcServer(
     env.GRPC_PORT,
     {
       serviceSecret: serviceSecretKeyRing,
@@ -139,9 +139,11 @@ async function bootstrap() {
     logger.info({ signal }, '[Shutdown] Graceful shutdown initiated...');
 
     try {
-      // Stop accepting new HTTP connections
+      // Stop accepting new HTTP connections and gRPC calls
       await app.server?.stop();
       logger.info('[Shutdown] HTTP server stopped');
+      await shutdownGrpcServer(grpcServer);
+      logger.info('[Shutdown] gRPC server stopped');
 
       // Stop background jobs first
       otpCleanupJob.stop();

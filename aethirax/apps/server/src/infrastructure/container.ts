@@ -4,7 +4,7 @@
  * No IoC framework — just plain TypeScript factories.
  */
 import type { Env } from './config/env.js';
-import type { ISessionStore, IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository } from '../ports/outbound/index.js';
+import type { ISessionStore, IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender } from '../ports/outbound/index.js';
 import { getPrismaClient } from '../adapters/outbound/persistence/prisma-client.js';
 import { PrismaUserRepository } from '../adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaOAuthAccountRepository } from '../adapters/outbound/persistence/prisma-oauth-account.repository.js';
@@ -96,7 +96,17 @@ export interface Container {
   emailOutboxRepo: IEmailOutboxRepository;
 }
 
-export async function createContainer(env: Env, redis: Redis): Promise<Container> {
+/**
+ * Replaces adapters that reach third-party networks (HIBP, SMS, social
+ * identity providers). Used only by tests; production wiring passes nothing.
+ */
+export interface ContainerOverrides {
+  breachChecker?: IBreachChecker;
+  smsSender?: ISmsSender;
+  oauthProviderFactory?: ReturnType<typeof createOAuthProviderFactory>;
+}
+
+export async function createContainer(env: Env, redis: Redis, overrides: ContainerOverrides = {}): Promise<Container> {
   const prisma = getPrismaClient();
 
   // --- Repositories ---
@@ -163,7 +173,7 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
   });
   // OTPs are HMAC-SHA256 hashed with a versioned key (kid stored per row).
   const otpHasher = new HmacOtpHasher(otpHmacKeyRing);
-  const breachChecker = new HibpBreachChecker(cacheStore);
+  const breachChecker = overrides.breachChecker ?? new HibpBreachChecker(cacheStore);
   // Priority 11: distinct secret from OTP_HMAC_SECRET — recovery codes
   // bypass the second factor entirely.
   const recoveryCodeHasher = new HmacOtpHasher(recoveryCodeKeyRing);
@@ -176,14 +186,14 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
   const emailOutboxRepo = new PrismaEmailOutboxRepository(prisma);
   const emailSender = new ResendEmailClient(emailOutboxRepo, outboxPayloadKeyRing);
 
-  const smsSender = new AfricasTalkingSmsSender({
+  const smsSender = overrides.smsSender ?? new AfricasTalkingSmsSender({
     apiKey: env.AT_API_KEY,
     username: env.AT_USERNAME,
     ...(env.AT_SENDER_ID && { senderId: env.AT_SENDER_ID }),
   });
 
   // --- OAuth ---
-  const oauthProviderFactory = createOAuthProviderFactory(
+  const oauthProviderFactory = overrides.oauthProviderFactory ?? createOAuthProviderFactory(
     {
       clientId: env.GOOGLE_CLIENT_ID,
       clientSecret: env.GOOGLE_CLIENT_SECRET,
