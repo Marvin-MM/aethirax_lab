@@ -33,9 +33,22 @@ export interface UserProps {
   pendingEmail: string | null;
   /** Priority 11: true once a TOTP factor is active. Login requires a second factor when true. */
   mfaEnabled: boolean;
-  /** Auth-level role FK (null → default `user` role, resolved via RbacService). */
+  /** LEGACY auth-level role FK (null → default `user` role, resolved via RbacService). */
   roleId?: string | null;
+  /** Lifecycle status (§10.4). */
+  status: UserStatus;
+  deletionScheduledAt: Date | null;
+  hardDeleteAfter: Date | null;
+  /** Next sign-in must set a new password and review second factors (§10.2). */
+  credentialResetRequired: boolean;
+  /** Aethirax staff administrator (Admin API). Never exposed in tokens. */
+  isStaffAdmin: boolean;
+  /** Current password is shorter than the password-only minimum; it relies on an active second factor (§6.1). */
+  passwordRequiresSecondFactor: boolean;
+  passwordChangedAt: Date | null;
 }
+
+export type UserStatus = 'active' | 'deletion_scheduled';
 
 export class User {
   readonly id: string;
@@ -59,6 +72,13 @@ export class User {
   readonly pendingEmail: string | null;
   readonly mfaEnabled: boolean;
   readonly roleId: string | null;
+  readonly status: UserStatus;
+  readonly deletionScheduledAt: Date | null;
+  readonly hardDeleteAfter: Date | null;
+  readonly credentialResetRequired: boolean;
+  readonly isStaffAdmin: boolean;
+  readonly passwordRequiresSecondFactor: boolean;
+  readonly passwordChangedAt: Date | null;
 
   constructor(props: UserProps) {
     this.id = props.id;
@@ -82,12 +102,21 @@ export class User {
     this.pendingEmail = props.pendingEmail;
     this.mfaEnabled = props.mfaEnabled;
     this.roleId = props.roleId ?? null;
+    this.status = props.status ?? 'active';
+    this.deletionScheduledAt = props.deletionScheduledAt ?? null;
+    this.hardDeleteAfter = props.hardDeleteAfter ?? null;
+    this.credentialResetRequired = props.credentialResetRequired ?? false;
+    this.isStaffAdmin = props.isStaffAdmin ?? false;
+    this.passwordRequiresSecondFactor = props.passwordRequiresSecondFactor ?? false;
+    this.passwordChangedAt = props.passwordChangedAt ?? null;
   }
 
   static create(
     props: Omit<
       UserProps,
-      'createdAt' | 'updatedAt' | 'sessionVersion' | 'passwordUpgradeRequired' | 'passwordUpgradeRequiredAt' | 'passwordUpgradeGraceExpiresAt' | 'pendingEmail' | 'mfaEnabled'
+      | 'createdAt' | 'updatedAt' | 'sessionVersion' | 'passwordUpgradeRequired' | 'passwordUpgradeRequiredAt'
+      | 'passwordUpgradeGraceExpiresAt' | 'pendingEmail' | 'mfaEnabled' | 'status' | 'deletionScheduledAt'
+      | 'hardDeleteAfter' | 'credentialResetRequired' | 'isStaffAdmin' | 'passwordRequiresSecondFactor' | 'passwordChangedAt'
     >,
   ): User {
     const now = new Date();
@@ -101,7 +130,19 @@ export class User {
       passwordUpgradeGraceExpiresAt: null,
       pendingEmail: null,
       mfaEnabled: false,
+      status: 'active',
+      deletionScheduledAt: null,
+      hardDeleteAfter: null,
+      credentialResetRequired: false,
+      isStaffAdmin: false,
+      passwordRequiresSecondFactor: false,
+      passwordChangedAt: null,
     });
+  }
+
+  /** True while the account is soft-deleted (only the restore interaction may sign in). */
+  isDeletionScheduled(): boolean {
+    return this.status === 'deletion_scheduled';
   }
 
   isPasswordUser(): boolean {

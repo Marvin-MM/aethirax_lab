@@ -13,6 +13,7 @@ import { PrismaAuditLogRepository } from '../adapters/outbound/persistence/prism
 import { SafeAuditLogRepository } from '../adapters/outbound/persistence/safe-audit-log.repository.js';
 import { PrismaAuditSubjectMapRepository } from '../adapters/outbound/persistence/prisma-audit-subject-map.repository.js';
 import { PrismaMfaFactorRepository } from '../adapters/outbound/persistence/prisma-mfa-factor.repository.js';
+import { PrismaSecondFactorInventory } from '../contexts/credential/adapters/persistence/prisma-second-factor-inventory.js';
 import { PrismaRecoveryCodeRepository } from '../adapters/outbound/persistence/prisma-recovery-code.repository.js';
 import { PrismaRbacRepository } from '../adapters/outbound/persistence/prisma-rbac.repository.js';
 import { RbacService } from '../application/services/rbac.service.js';
@@ -36,6 +37,8 @@ import { ResendEmailClient } from '../adapters/outbound/notification/resend-emai
 import { PrismaEmailOutboxRepository } from '../adapters/outbound/persistence/prisma-email-outbox.repository.js';
 import { AfricasTalkingSmsSender } from '../adapters/outbound/notification/africastalking-sms.sender.js';
 import { createOAuthProviderFactory } from '../adapters/outbound/oauth/oauth-providers.js';
+import { SocialProviderRegistry } from '../contexts/identity/application/social-provider-registry.js';
+import { OAUTH_PROVIDERS } from '../shared/types/index.js';
 import { SignupUseCase } from '../application/use-cases/signup.use-case.js';
 import { LoginUseCase } from '../application/use-cases/login.use-case.js';
 import { LogoutUseCase, LogoutAllUseCase, RevokeSessionUseCase, ListSessionsUseCase, RefreshSessionUseCase } from '../application/use-cases/session.use-cases.js';
@@ -55,6 +58,15 @@ import {
 } from '../application/use-cases/mfa.use-cases.js';
 import { isRedisUnavailable, getCircuitBreakerStates, createRedisCircuitBreaker } from './circuit-breaker/index.js';
 import { resolveKeyRing } from '../shared/crypto/key-ring.js';
+import { OutboxSecurityNotifier } from '../contexts/notification/adapters/outbox-security-notifier.js';
+import type { ISecurityNotifier } from '../contexts/notification/ports/security-notifier.port.js';
+import { RecoveryEmailService } from '../contexts/identity/application/recovery-email.use-cases.js';
+import { PrismaRecoveryEmailRepository } from '../contexts/identity/adapters/persistence/prisma-recovery-email.repository.js';
+import { allowAllSensitiveChanges } from '../contexts/identity/ports/sensitive-change-guard.port.js';
+import { PrismaStaffAdminRepository } from '../contexts/identity/adapters/persistence/prisma-staff-admin.repository.js';
+import { LegalService } from '../contexts/legal/application/legal.service.js';
+import { PrismaLegalRepository } from '../contexts/legal/adapters/persistence/prisma-legal.repository.js';
+import type { ISecondFactorInventory } from '../contexts/credential/ports/second-factor-inventory.port.js';
 import type Redis from 'ioredis';
 
 export interface Container {
@@ -91,6 +103,13 @@ export interface Container {
   regenerateRecoveryCodesUseCase: RegenerateRecoveryCodesUseCase;
   verifyMfaChallengeUseCase: VerifyMfaChallengeUseCase;
   stepUpUseCase: StepUpUseCase;
+  // Phase 2+ services
+  recoveryEmailService: RecoveryEmailService;
+  legalService: LegalService;
+  securityNotifier: ISecurityNotifier;
+  socialProviders: SocialProviderRegistry;
+  secondFactorInventory: ISecondFactorInventory;
+  staffAdminRepo: PrismaStaffAdminRepository;
   // Infra
   sessionStore: ISessionStore;
   rateLimiter: IRateLimiter;
@@ -121,6 +140,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const auditRepo = new SafeAuditLogRepository(new PrismaAuditLogRepository(prisma));
   const auditSubjectMapRepo = new PrismaAuditSubjectMapRepository(prisma);
   const mfaFactorRepo = new PrismaMfaFactorRepository(prisma);
+  const secondFactorInventory = new PrismaSecondFactorInventory(prisma);
   const recoveryCodeRepo = new PrismaRecoveryCodeRepository(prisma);
 
   // --- Cache ---
@@ -202,6 +222,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   // Resend asynchronously, with retry/backoff and SKIP LOCKED concurrency.
   const emailOutboxRepo = new PrismaEmailOutboxRepository(prisma);
   const emailSender = new ResendEmailClient(emailOutboxRepo, outboxPayloadKeyRing);
+  const securityNotifier = new OutboxSecurityNotifier(emailOutboxRepo);
 
   const smsSender = overrides.smsSender ?? new AfricasTalkingSmsSender({
     apiKey: env.AT_API_KEY,
@@ -210,7 +231,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   });
 
   // --- OAuth ---
-  const oauthProviderFactory = overrides.oauthProviderFactory ?? createOAuthProviderFactory(
+  const legacyProviderFactory = overrides.oauthProviderFactory ?? createOAuthProviderFactory(
     {
       clientId: env.GOOGLE_CLIENT_ID,
       clientSecret: env.GOOGLE_CLIENT_SECRET,
@@ -221,7 +242,10 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       clientSecret: env.GITHUB_CLIENT_SECRET,
       redirectUri: env.GITHUB_REDIRECT_URI,
     },
-  );
+  );  // Common provider port + registry (§6.6); kill-switch hook wired in Phase 10.
+  const socialProviders = new SocialProviderRegistry(OAUTH_PROVIDERS.map((name) => legacyProviderFactory(name)));
+  const oauthProviderFactory = socialProviders.resolve;
+
 
   // --- Rate limit config ---
   const rateLimitConfig = {
@@ -341,7 +365,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const activateTotpUseCase = new ActivateTotpUseCase(
     userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, auditRepo, totpEncryptionKeyRing,
   );
-  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo);
+  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo, secondFactorInventory);
   const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo);
   const verifyMfaChallengeUseCase = new VerifyMfaChallengeUseCase(
     userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, preAuthTokenStore,
@@ -352,6 +376,14 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     userRepo, passwordHasher, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher,
     cacheStore, sessionStore, auditRepo, totpEncryptionKeyRing,
   );
+
+  // --- Phase 2: identity & legal ---
+  const recoveryEmailService = new RecoveryEmailService(
+    userRepo, new PrismaRecoveryEmailRepository(prisma), verificationRepo, otpHasher, emailSender,
+    securityNotifier, auditRepo, rateLimiter, cacheStore, allowAllSensitiveChanges,
+  );
+  const legalService = new LegalService(new PrismaLegalRepository(prisma), auditRepo);
+  const staffAdminRepo = new PrismaStaffAdminRepository(prisma);
 
   const healthCheckUseCase = new HealthCheckUseCase(
     async () => {
@@ -377,5 +409,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     validateSessionUseCase, validateSessionCookieUseCase, healthCheckUseCase, sessionStore, rateLimiter, auditRepo, auditSubjectMapRepo, emailOutboxRepo,
     setupTotpUseCase, activateTotpUseCase, disableMfaUseCase, regenerateRecoveryCodesUseCase,
     verifyMfaChallengeUseCase, stepUpUseCase,
+    recoveryEmailService, legalService, securityNotifier, socialProviders, secondFactorInventory, staffAdminRepo,
   };
 }

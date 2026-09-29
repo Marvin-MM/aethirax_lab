@@ -36,6 +36,7 @@ export const VerificationType = {
   EMAIL_VERIFICATION: 'email_verification',
   PASSWORD_RESET: 'password_reset',
   EMAIL_CHANGE: 'email_change',
+  RECOVERY_EMAIL: 'recovery_email',
 } as const;
 
 export type VerificationType = (typeof VerificationType)[keyof typeof VerificationType];
@@ -83,9 +84,23 @@ export const AuditEventType = {
   ADMIN_ROLE_DELETED: 'admin_role_deleted',
   ADMIN_USER_ROLE_CHANGED: 'admin_user_role_changed',
   ADMIN_USER_STATUS_CHANGED: 'admin_user_status_changed',
+  // --- Phase 2: identity & credentials ---
+  RECOVERY_EMAIL_CHANGE_REQUESTED: 'recovery_email_change_requested',
+  RECOVERY_EMAIL_CHANGED: 'recovery_email_changed',
+  RECOVERY_EMAIL_REMOVED: 'recovery_email_removed',
+  TERMS_ACCEPTED: 'terms_accepted',
+  LEGAL_DOCUMENT_PUBLISHED: 'legal_document_published',
+  STAFF_ADMIN_GRANTED: 'staff_admin_granted',
+  SECOND_FACTOR_REMOVAL_BLOCKED: 'second_factor_removal_blocked',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];
+
+const AUDIT_EVENT_TYPE_VALUES: ReadonlySet<string> = new Set(Object.values(AuditEventType));
+
+export function isAuditEventType(value: unknown): value is AuditEventType {
+  return typeof value === 'string' && AUDIT_EVENT_TYPE_VALUES.has(value);
+}
 
 // ---------------------------------------------------------------------------
 // Pagination

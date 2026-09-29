@@ -31,6 +31,8 @@ enum VerificationType {
   // promoted to the active email. Distinct from the initial signup
   // email_verification so the two flows' verification rows never collide.
   email_change
+  // Proves control of a (pending) recovery e-mail address.
+  recovery_email
 }
 
 enum MfaFactorType {
@@ -53,48 +55,6 @@ enum EmailOutboxStatus {
   failed
 }
 
-enum AuditEventType {
-  signup
-  login_success
-  login_failure
-  logout
-  logout_all
-  password_reset_requested
-  password_reset_completed
-  password_changed
-  email_verification_sent
-  email_verified
-  phone_verification_sent
-  phone_verified
-  oauth_linked
-  oauth_login
-  session_revoked
-  all_sessions_revoked
-  profile_updated
-  account_deactivated
-  email_change_requested
-  phone_updated
-  // --- Priority 3/10/11/12 additions ---
-  mfa_enabled
-  mfa_activated
-  mfa_disabled
-  mfa_verified
-  recovery_code_used
-  recovery_codes_regenerated
-  step_up_completed
-  oauth_link_added
-  oauth_link_removed
-  email_change_completed
-  phone_change_completed
-  session_version_incremented
-  password_breach_check_unavailable
-  admin_role_created
-  admin_role_updated
-  admin_role_deleted
-  admin_user_role_changed
-  admin_user_status_changed
-}
-
 enum AuditActorType {
   user
   service
@@ -106,6 +66,13 @@ enum AuditSeverity {
   info
   warning
   critical
+}
+
+enum UserStatus {
+  active
+  // Soft-deleted: login is blocked except for the restore interaction until
+  // hard_delete_after, when a job hard-deletes the account.
+  deletion_scheduled
 }
 
 // ---------------------------------------------------------------------------
@@ -147,8 +114,24 @@ model User {
   // a second factor whenever this is true.
   mfa_enabled Boolean @default(false)
 
-  // Auth-level (platform) role. Nullable = the default `user` role (resolved in
-  // code) so existing rows need no backfill. Distinct from org-level roles.
+  // Lifecycle (§10.4). `is_active` remains the legacy administrative switch.
+  status                UserStatus @default(active)
+  deletion_scheduled_at DateTime?  @db.Timestamptz
+  hard_delete_after     DateTime?  @db.Timestamptz
+  // Set by "this wasn't me", e-mail change revert and recovery: the next
+  // sign-in must set a new password and review second factors (§10.2).
+  credential_reset_required Boolean @default(false)
+  // Aethirax staff administrator (Admin API access). Unrelated to any
+  // product role, and never exposed in tokens.
+  is_staff_admin Boolean @default(false)
+  // True when the current password is shorter than the password-only
+  // minimum (15): it was accepted only because a second factor was active.
+  // Removing the last second factor then requires a password change (§6.1).
+  password_requires_second_factor Boolean @default(false)
+  password_changed_at DateTime? @db.Timestamptz
+
+  // LEGACY auth-level (platform) role, frozen for the legacy gRPC contract
+  // (decision D12). Deprecated: never extended, never in OIDC tokens.
   role_id String? @db.Uuid
   role    Role?   @relation(fields: [role_id], references: [id], onDelete: SetNull)
 
@@ -158,6 +141,7 @@ model User {
   phone_verifications PhoneVerification[]
   mfa_factors         UserMfaFactor[]
   recovery_codes      UserRecoveryCode[]
+  recovery_email      UserRecoveryEmail?
 
   @@index([role_id])
   @@map("users")
@@ -331,7 +315,9 @@ model EmailDeliveryEvent {
 model AuditLog {
   id                      String          @id @default(uuid()) @db.Uuid
   user_id                 String?         @db.Uuid
-  event_type              AuditEventType
+  // Validated against the AuditEventType constant in shared/types (a string
+  // column so new event types never need an enum migration).
+  event_type              String          @db.VarChar(64)
   ip_address              String
   user_agent              String
   metadata                Json?
@@ -364,6 +350,69 @@ model AuditSubjectMap {
   pseudonymized_at   DateTime? @db.Timestamptz
 
   @@map("audit_subject_map")
+}
+
+// ---------------------------------------------------------------------------
+// user_recovery_emails — one optional recovery address per user (§6.4).
+// Used only for account recovery and security notifications; never a login
+// identifier. A change is PENDING until the new address is verified: the
+// active `email` stays untouched until then.
+// ---------------------------------------------------------------------------
+model UserRecoveryEmail {
+  id                   String    @id @default(uuid()) @db.Uuid
+  user_id              String    @unique @db.Uuid
+  email                String?
+  verified_at          DateTime? @db.Timestamptz
+  pending_email        String?
+  pending_requested_at DateTime? @db.Timestamptz
+  created_at           DateTime  @default(now()) @db.Timestamptz
+  updated_at           DateTime  @updatedAt @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_recovery_emails")
+}
+
+// ---------------------------------------------------------------------------
+// Legal documents and acceptances (§6.5)
+// ---------------------------------------------------------------------------
+enum LegalDocumentType {
+  terms_of_service
+  privacy_policy
+}
+
+model LegalDocument {
+  id                 String            @id @default(uuid()) @db.Uuid
+  type               LegalDocumentType
+  version            String            @db.VarChar(50)
+  is_material_change Boolean
+  content_url        String
+  content_sha256     String            @db.Char(64)
+  published_at       DateTime          @db.Timestamptz
+  created_at         DateTime          @default(now()) @db.Timestamptz
+
+  acceptances TermsAcceptance[]
+
+  @@unique([type, version])
+  @@index([type, published_at(sort: Desc)])
+  @@map("legal_documents")
+}
+
+// Append-only (DB trigger). user_id deliberately has NO foreign key: legal
+// proof of acceptance is retained after account deletion, and identity is
+// resolved through audit_subject_map.
+model TermsAcceptance {
+  id          String   @id @default(uuid()) @db.Uuid
+  user_id     String   @db.Uuid
+  document_id String   @db.Uuid
+  accepted_at DateTime @default(now()) @db.Timestamptz
+  ip_address  String
+  user_agent  String
+
+  document LegalDocument @relation(fields: [document_id], references: [id], onDelete: Restrict)
+
+  @@index([user_id, document_id])
+  @@map("terms_acceptances")
 }
 
 // ---------------------------------------------------------------------------

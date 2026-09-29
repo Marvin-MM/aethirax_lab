@@ -120,14 +120,16 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Log redaction of every secret field | present | deep, case-insensitive key redaction on every record (`infrastructure/observability/redaction.ts`); automated log scan at the gate |
 
 ### 2.2 Phase 2: identity and credentials (§6)
-| Requirement | Status |
-|---|---|
-| Max 128 after NFKC; 8-char minimum only while TOTP/passkey active; removing the last factor forces a 15-char password | partial (length rules exist; last-factor rule missing) |
-| `AuthenticationContext` (`auth_time`, `amr`, `acr`, `last_step_up_at`) on sessions and step-up; AAL1/AAL2 only; email/SMS OTP never a factor; RFC 8176 AMR + `fed` | missing (numeric `aal` only) |
-| Unverified login → `verify_email_required` interaction; generic unauthenticated errors | missing |
-| Recovery email (`user_recovery_emails`), step-up + verification, primary notified | missing |
-| `legal_documents`, `terms_acceptances` (append-only, retained); acceptance at signup; material change interrupts authorization | missing |
-| Social provider registry with kill-switch hook; Apple-ready port | partial (factory, no registry) |
+| Requirement | Status | Where |
+|---|---|---|
+| Max 128 after NFKC; 8-char minimum only while TOTP/passkey active; removing the last factor forces a 15-char password | present | `contexts/credential/domain/password-policy.ts`; `users.password_requires_second_factor`; enforced in TOTP disable (`mfa.use-cases.ts`); passkey removal joins in Phase 5 |
+| `AuthenticationContext` (`auth_time`, `amr`, `acr`, `last_step_up_at`); AAL1/AAL2 only; email/SMS OTP never a factor; RFC 8176 AMR + `fed` (+ documented `rc`) | partial | `contexts/credential/domain/{assurance,authentication-context}.ts` (full AAL matrix tested); recorded on sessions by the Phase 3 session store |
+| Unverified login → `verify_email_required` interaction; generic unauthenticated errors | partial | enforced by the Interaction API login step (Phase 3) and authorization (Phase 4); legacy direct login unchanged (D12) |
+| Recovery email (`user_recovery_emails`), step-up + verification, primary notified | present | `contexts/identity/application/recovery-email.use-cases.ts`; pending until verified; frozen during Path B via `ISensitiveChangeGuard` (Phase 6) |
+| `legal_documents`, `terms_acceptances` (append-only, retained); acceptance at signup; material change interrupts authorization | partial | `contexts/legal/*` (rules, publish, accept, required; append-only trigger); signup/authorization steps wired in Phases 3–4 |
+| Social provider registry with kill-switch hook; Apple-ready port | present | `contexts/identity/application/social-provider-registry.ts` |
+| Staff administrator flag (not a product role) | present | `users.is_staff_admin`, `staff-admin-bootstrap.ts` (promote-only, audited) |
+| Security notification foundation (§10.5 set completed in Phase 6) | partial | `contexts/notification/*` (outbox-backed, idempotent, no secrets/action links) |
 
 ### 2.3 Phase 3: sessions and SSO (§7)
 | Requirement | Status |
@@ -200,7 +202,7 @@ The user confirmed that no production users exist. The migration history was the
 |---|---|---|
 | W | `20260929000000_baseline` | none (fresh databases) |
 | 1 | `20260929010000_p1_baseline_hardening`: drop `audit_logs.user_id` FK; `email_outbox.lease_id` | none |
-| 2 | users: `status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`; `user_recovery_emails`, `legal_documents`, `terms_acceptances` | none |
+| 2 | `20260929020000_p2_identity_legal`: users lifecycle columns (`status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`, `password_requires_second_factor`, `password_changed_at`); `user_recovery_emails`, `legal_documents`, `terms_acceptances` (append-only); `audit_logs.event_type` converted in place to VARCHAR | none |
 | 3 | none (Redis-only session model) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
 | 4 | OAuth client registry, grants, refresh tokens, signing keys | none |
 | 5 | `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` | none |
@@ -219,4 +221,5 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-29 | 2 | Identity/credential model: assurance (acr/amr) domain, second-factor-aware password policy, recovery e-mail, legal documents, provider registry, staff-admin flag, security-notification foundation. Migration drift check added (`bun run db:check-drift`) |
 | 2026-09-29 | 1 | Baseline gaps closed (see §2.1). Intentional legacy contract changes: `BatchGetUsers` rejects >100 ids (`INVALID_ARGUMENT`); the legacy MFA step now requires the browser-binding cookie set by `/login`; with mTLS enabled, gRPC scopes are default-deny (configure `GRPC_METHOD_SCOPES_JSON`); all Redis keys are prefixed `aethirax:` |

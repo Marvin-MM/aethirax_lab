@@ -41,6 +41,7 @@ export class PrismaUserRepository implements IUserRepository {
         avatar_url: input.avatarUrl ?? null,
         email_verified: input.emailVerified ?? false,
         role_id: input.roleId ?? null,
+        password_changed_at: input.passwordChangedAt ?? (input.passwordHash ? new Date() : null),
       },
     });
     return this.toDomain(record);
@@ -67,6 +68,13 @@ export class PrismaUserRepository implements IUserRepository {
         ...(input.passwordUpgradeGraceExpiresAt !== undefined && { password_upgrade_grace_expires_at: input.passwordUpgradeGraceExpiresAt }),
         ...(input.pendingEmail !== undefined && { pending_email: input.pendingEmail }),
         ...(input.mfaEnabled !== undefined && { mfa_enabled: input.mfaEnabled }),
+        ...(input.status !== undefined && { status: input.status }),
+        ...(input.deletionScheduledAt !== undefined && { deletion_scheduled_at: input.deletionScheduledAt }),
+        ...(input.hardDeleteAfter !== undefined && { hard_delete_after: input.hardDeleteAfter }),
+        ...(input.credentialResetRequired !== undefined && { credential_reset_required: input.credentialResetRequired }),
+        ...(input.isStaffAdmin !== undefined && { is_staff_admin: input.isStaffAdmin }),
+        ...(input.passwordRequiresSecondFactor !== undefined && { password_requires_second_factor: input.passwordRequiresSecondFactor }),
+        ...(input.passwordChangedAt !== undefined && { password_changed_at: input.passwordChangedAt }),
       },
     });
     return this.toDomain(record);
@@ -122,6 +130,13 @@ export class PrismaUserRepository implements IUserRepository {
       pendingEmail: record.pending_email,
       mfaEnabled: record.mfa_enabled,
       roleId: record.role_id,
+      status: record.status,
+      deletionScheduledAt: record.deletion_scheduled_at,
+      hardDeleteAfter: record.hard_delete_after,
+      credentialResetRequired: record.credential_reset_required,
+      isStaffAdmin: record.is_staff_admin,
+      passwordRequiresSecondFactor: record.password_requires_second_factor,
+      passwordChangedAt: record.password_changed_at,
     });
   }
 }

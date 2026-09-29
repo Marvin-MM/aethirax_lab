@@ -6,8 +6,8 @@ import type {
 } from '../../../ports/outbound/index.js';
 import { AuditLog } from '../../../domain/entities/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { AuditLog as PrismaAuditLog, Prisma, AuditActorType, AuditSeverity, AuditEventType } from '../../../generated/prisma/client.js';
-import { AuditEventType as AuditEventTypeEnum } from '../../../generated/prisma/client.js';
+import type { AuditLog as PrismaAuditLog, Prisma, AuditActorType, AuditSeverity } from '../../../generated/prisma/client.js';
+import { isAuditEventType } from '../../../shared/types/index.js';
 
 export class PrismaAuditLogRepository implements IAuditLogRepository {
   constructor(private readonly prisma: PrismaClientType) {}
@@ -17,7 +17,7 @@ export class PrismaAuditLogRepository implements IAuditLogRepository {
     const data: Prisma.AuditLogUncheckedCreateInput = {
       id: input.id,
       user_id: input.userId,
-      event_type: input.eventType as Prisma.AuditLogUncheckedCreateInput['event_type'],
+      event_type: input.eventType,
       ip_address: input.ipAddress,
       user_agent: input.userAgent,
       actor_type: (input.actorType ?? 'user') as AuditActorType,
@@ -34,6 +34,9 @@ export class PrismaAuditLogRepository implements IAuditLogRepository {
       data.request_id = input.requestId;
     }
 
+    if (!isAuditEventType(input.eventType)) {
+      throw new Error(`Unknown audit event type: ${String(input.eventType)}`);
+    }
     const record = await this.prisma.auditLog.create({ data });
     return this.toDomain(record);
   }
@@ -50,11 +53,11 @@ export class PrismaAuditLogRepository implements IAuditLogRepository {
   async listRecent(params: ListAuditLogsParams): Promise<{ items: AuditLogListItem[]; total: number }> {
     const where: Prisma.AuditLogWhereInput = {};
     if (params.severity) where.severity = params.severity as AuditSeverity;
-    // Free-text from the query string; Prisma rejects a value outside the enum,
-    // so an unknown event type is treated as "no such events" rather than a 500.
+    // Free-text from the query string: an unknown event type is treated as
+    // "no such events" rather than an error.
     if (params.eventType) {
-      if (!(params.eventType in AuditEventTypeEnum)) return { items: [], total: 0 };
-      where.event_type = params.eventType as AuditEventType;
+      if (!isAuditEventType(params.eventType)) return { items: [], total: 0 };
+      where.event_type = params.eventType;
     }
     if (params.userId) where.user_id = params.userId;
 

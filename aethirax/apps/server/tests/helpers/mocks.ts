@@ -577,6 +577,13 @@ export function makeTestUser(overrides: Partial<{
     passwordUpgradeRequired: false,
     pendingEmail: overrides.pendingEmail ?? null,
     mfaEnabled: overrides.mfaEnabled ?? false,
+    status: 'active',
+    deletionScheduledAt: null,
+    hardDeleteAfter: null,
+    credentialResetRequired: false,
+    isStaffAdmin: false,
+    passwordRequiresSecondFactor: false,
+    passwordChangedAt: null,
   } as unknown as User;
 }
 

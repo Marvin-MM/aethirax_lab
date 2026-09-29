@@ -13,6 +13,14 @@ import {
   accountInviteTemplate,
 } from './email-templates/index.js';
 
+import { SECURITY_NOTIFICATION_TEMPLATE } from '../../../contexts/notification/adapters/outbox-security-notifier.js';
+import { renderSecurityNotification } from '../../../contexts/notification/adapters/render-security-notification.js';
+import { SECURITY_NOTIFICATION_TYPES, type SecurityNotificationDetails, type SecurityNotificationType } from '../../../contexts/notification/domain/security-notification.js';
+
+function isSecurityNotificationType(value: unknown): value is SecurityNotificationType {
+  return typeof value === 'string' && (SECURITY_NOTIFICATION_TYPES as readonly string[]).includes(value);
+}
+
 export interface RenderedEmail {
   subject: string;
   html: string;
@@ -21,6 +29,17 @@ export interface RenderedEmail {
 
 export function renderOutboxEmail(brandName: string, template: string, payload: Record<string, unknown>): RenderedEmail {
   switch (template) {
+    case SECURITY_NOTIFICATION_TEMPLATE: {
+      const type = payload['type'];
+      if (!isSecurityNotificationType(type)) throw new Error('Unknown security notification type');
+      return renderSecurityNotification(
+        brandName,
+        type,
+        String(payload['occurredAt'] ?? ''),
+        (payload['details'] ?? {}) as SecurityNotificationDetails,
+        typeof payload['reportCode'] === 'string' ? payload['reportCode'] : undefined,
+      );
+    }
     case 'generic': {
       return {
         subject: payload['subject'] as string,
@@ -68,7 +87,11 @@ export function renderOutboxEmail(brandName: string, template: string, payload: 
 }
 
 /** Fields containing raw secrets that must never remain at rest once a row is delivered. */
-const SENSITIVE_PAYLOAD_KEYS = ['otp', 'otpEncrypted'];
+const SENSITIVE_PAYLOAD_KEYS = [
+  'otp', 'otpEncrypted',
+  // Phase 6 codes ("this wasn't me" report, recovery cancellation, e-mail revert).
+  'reportCode', 'reportCodeEncrypted', 'cancelCode', 'cancelCodeEncrypted', 'revertCode', 'revertCodeEncrypted',
+];
 
 export function redactSensitivePayloadFields(payload: Record<string, unknown>): Record<string, unknown> {
   const redacted = { ...payload };

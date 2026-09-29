@@ -22,7 +22,8 @@
     "docker:up": "docker compose -f ../../infra/docker/docker-compose.yml up -d --build",
     "docker:up:infra": "docker compose -f ../../infra/docker/docker-compose.yml up -d postgres redis",
     "docker:down": "docker compose -f ../../infra/docker/docker-compose.yml down",
-    "docker:logs": "docker compose -f ../../infra/docker/docker-compose.yml logs -f server"
+    "docker:logs": "docker compose -f ../../infra/docker/docker-compose.yml logs -f server",
+    "db:check-drift": "bun run scripts/check-migration-drift.ts"
   },
   "devDependencies": {
     "@types/bun": "1.3.13",

@@ -21,6 +21,7 @@ import { bestEffort } from '../shared/best-effort.js';
 import { Email } from '../../domain/value-objects/email.js';
 import { contextWordsFromEmail } from '../../domain/value-objects/password-blocklist.js';
 import { Password } from '../../domain/value-objects/password.js';
+import { PASSWORD_ONLY_MIN_LENGTH } from '../../contexts/credential/domain/password-policy.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import { OtpError, NotFoundError, AuthError } from '../../shared/errors/index.js';
@@ -190,6 +191,10 @@ export class ConfirmPasswordResetUseCase {
         const newHash = await this.passwordHasher.hash(newPassword.rawValue);
         await this.userRepo.update(user.id, {
           passwordHash: newHash,
+          // Reset always enforces the strict 15-character minimum.
+          passwordRequiresSecondFactor: false,
+          passwordChangedAt: new Date(),
+          credentialResetRequired: false,
           passwordUpgradeRequired: false,
           passwordUpgradeRequiredAt: null,
           passwordUpgradeGraceExpiresAt: null,
@@ -280,6 +285,8 @@ export class ChangePasswordUseCase {
     const newHash = await this.passwordHasher.hash(newPassword.rawValue);
     await this.userRepo.update(params.userId, {
       passwordHash: newHash,
+      passwordRequiresSecondFactor: [...newPassword.rawValue].length < PASSWORD_ONLY_MIN_LENGTH,
+      passwordChangedAt: new Date(),
       passwordUpgradeRequired: false,
       passwordUpgradeRequiredAt: null,
       passwordUpgradeGraceExpiresAt: null,
@@ -349,6 +356,8 @@ export class ChangePasswordUseCase {
     const newVersion = await this.sessionStore.incrementUserSessionVersion(user.id);
     await this.userRepo.update(user.id, {
       passwordHash: newHash,
+      passwordRequiresSecondFactor: [...password.rawValue].length < PASSWORD_ONLY_MIN_LENGTH,
+      passwordChangedAt: new Date(),
       sessionVersion: newVersion,
       passwordUpgradeRequired: false,
       passwordUpgradeRequiredAt: null,

@@ -39,6 +39,8 @@ import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js'
 import { bestEffort } from '../shared/best-effort.js';
 import { Password } from '../../domain/value-objects/password.js';
 import { sha256Hex, constantTimeEquals } from '../../shared/crypto/hash.js';
+import { assertSecondFactorRemovalAllowed } from '../../contexts/credential/domain/password-policy.js';
+import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
 
 // ---------------------------------------------------------------------------
 // Setup TOTP
@@ -171,12 +173,36 @@ export class DisableMfaUseCase {
     private readonly mfaFactorRepo: IMfaFactorRepository,
     private readonly recoveryCodeRepo: IRecoveryCodeRepository,
     private readonly auditRepo: IAuditLogRepository,
+    private readonly secondFactors: ISecondFactorInventory,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<void> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+
+    // §6.1: removing every TOTP authenticator leaves only passkeys. If none
+    // remain and the password is shorter than 15 characters, the user must
+    // set a compliant password first.
+    const counts = await this.secondFactors.count(params.userId);
+    try {
+      assertSecondFactorRemovalAllowed({
+        hasPassword: user.passwordHash !== null,
+        passwordRequiresSecondFactor: user.passwordRequiresSecondFactor,
+        remainingSecondFactorsAfterRemoval: counts.passkeys,
+      });
+    } catch (err) {
+      void this.auditRepo.create({
+        id: crypto.randomUUID(),
+        userId: params.userId,
+        eventType: AuditEventType.SECOND_FACTOR_REMOVAL_BLOCKED,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+        severity: 'warning',
+        metadata: { factor: 'totp' },
+      });
+      throw err;
+    }
 
     await this.mfaFactorRepo.revokeAllForUser(params.userId);
     await this.recoveryCodeRepo.deleteAllForUser(params.userId);

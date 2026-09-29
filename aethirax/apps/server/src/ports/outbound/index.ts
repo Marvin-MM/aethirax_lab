@@ -21,6 +21,7 @@ export interface CreateUserInput {
   emailVerified?: boolean;
   /** Auth-level role to assign at creation (default `user` when omitted). */
   roleId?: string | null;
+  passwordChangedAt?: Date | null;
 }
 
 export interface UpdateUserInput {
@@ -45,6 +46,14 @@ export interface UpdateUserInput {
   pendingEmail?: string | null;
   /** Priority 11: flipped true on TOTP activation, false on disable. */
   mfaEnabled?: boolean;
+  status?: 'active' | 'deletion_scheduled';
+  deletionScheduledAt?: Date | null;
+  hardDeleteAfter?: Date | null;
+  credentialResetRequired?: boolean;
+  isStaffAdmin?: boolean;
+  /** Set together with passwordHash: true when the new password is shorter than the password-only minimum. */
+  passwordRequiresSecondFactor?: boolean;
+  passwordChangedAt?: Date | null;
 }
 
 export interface IUserRepository {
@@ -81,10 +90,13 @@ export interface IOAuthAccountRepository {
 // ---------------------------------------------------------------------------
 // Verification Repository (Email + Phone)
 // ---------------------------------------------------------------------------
+/** Purposes an e-mailed 6-digit code can serve (verification/recovery only — never an authentication factor). */
+export type EmailVerificationType = 'email_verification' | 'password_reset' | 'email_change' | 'recovery_email';
+
 export interface CreateEmailVerificationInput {
   id: string;
   userId: string;
-  type: 'email_verification' | 'password_reset' | 'email_change';
+  type: EmailVerificationType;
   otpHash: string;
   /** Priority 7 — defaults to 'hmac_sha256' at the repo layer when omitted. */
   otpSecretKid?: string;
@@ -107,7 +119,7 @@ export interface IVerificationRepository {
   createEmailVerification(input: CreateEmailVerificationInput): Promise<EmailVerification>;
   findLatestEmailVerification(
     userId: string,
-    type: 'email_verification' | 'password_reset' | 'email_change',
+    type: EmailVerificationType,
   ): Promise<EmailVerification | null>;
   findEmailVerificationById(id: string): Promise<EmailVerification | null>;
   markEmailVerificationUsed(id: string): Promise<void>;
@@ -119,8 +131,8 @@ export interface IVerificationRepository {
    */
   verifyEmailOtpTransaction(params: {
     userId: string;
-    type: 'email_verification' | 'password_reset' | 'email_change';
-    /** algorithm dispatches between the HMAC (new) and Argon2 (legacy in-flight rows) verifiers. */
+    type: EmailVerificationType;
+    /** Verifies the presented code against the stored HMAC (with its key id). */
     verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
   }): Promise<{ success: boolean; reason?: string }>;

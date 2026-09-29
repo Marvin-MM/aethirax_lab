@@ -9,7 +9,8 @@
  *   6. Start gRPC server
  *   7. Register graceful shutdown handlers
  */
-import { validateEnv } from './infrastructure/config/env.js';
+import { validateEnv, getSuperadminEmails, getSuperadminUserIds } from './infrastructure/config/env.js';
+import { bootstrapStaffAdmins } from './contexts/identity/application/staff-admin-bootstrap.js';
 import { logger } from './infrastructure/logger.js';
 import { initRedis, disconnectRedis } from './adapters/outbound/cache/redis-client.js';
 import { disconnectPrisma, getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
@@ -59,7 +60,12 @@ async function bootstrap() {
 
   // Seed default RBAC roles/permissions and promote configured superadmins.
   const { promoted } = await container.rbacService.seedAndReconcile();
-  logger.info({ promoted }, '[Bootstrap] RBAC seeded; superadmins reconciled');
+  logger.info({ promoted }, '[Bootstrap] Legacy RBAC seeded; superadmins reconciled');
+  const staffAdmins = await bootstrapStaffAdmins(container.staffAdminRepo, container.auditRepo, {
+    emails: getSuperadminEmails(),
+    userIds: getSuperadminUserIds(),
+  });
+  logger.info({ promoted: staffAdmins }, '[Bootstrap] Staff administrators reconciled');
 
   // Start background jobs
   const prisma = getPrismaClient();
