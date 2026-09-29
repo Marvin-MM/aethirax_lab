@@ -1,0 +1,30 @@
+# Agent instructions — never committed
+aethirax-remediation-prompt.md
+
+# Dependencies / build output
+node_modules/
+dist/
+out/
+*.tsbuildinfo
+coverage/
+.cache/
+.eslintcache
+
+# Environment files (examples and test fixtures are committed)
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Keys and certificates
+*.pem
+*.key
+*.crt
+
+# Test / load artifacts
+test-artifacts/
+load/results/
+
+# OS / editor
+.DS_Store
+.idea/

@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+CLAUDE.md
+README.md
+coverage
+dist
+docker-compose.yml
+Dockerfile
+logs
+node_modules
+tests
+*.log
+*.pem
+

@@ -1,0 +1,184 @@
+/**
+ * gRPC handler implementations — wired from container use cases.
+ * This is the inbound adapter that bridges gRPC calls to application use cases.
+ */
+import type { Container } from '../../../infrastructure/container.js';
+import type { GrpcHandlers } from './grpc-server.js';
+import { AuthSessionStoreUnavailableError } from '../../../shared/errors/index.js';
+import { toPublicUser } from '../../../application/mappers/public-user.mapper.js';
+
+export function createGrpcHandlers(container: Container): GrpcHandlers {
+  return {
+    async validateSession(sessionId, ipAddress, userAgent) {
+      try {
+        const result = await container.validateSessionUseCase.execute({
+          sessionId,
+          ipAddress,
+          userAgent,
+        });
+
+        return {
+          valid: result.valid,
+          userId: result.userId ?? '',
+          email: result.email ?? '',
+          emailVerified: result.emailVerified ?? false,
+          errorCode: result.errorCode ?? '',
+        };
+      } catch (err) {
+        // No fallback authentication path exists. Redis unreachable means
+        // the session cannot be resolved, so the caller is told plainly.
+        if (err instanceof AuthSessionStoreUnavailableError) {
+          return { valid: false, userId: '', email: '', emailVerified: false, errorCode: 'SESSION_STORE_UNAVAILABLE' };
+        }
+        throw err;
+      }
+    },
+
+    async validateSessionCookie(signedCookieValue, _ipAddress, _userAgent) {
+      try {
+        const r = await container.validateSessionCookieUseCase.execute(signedCookieValue);
+        const account = r.valid && r.userId ? await container.rbacService.getUser(r.userId) : null;
+        const accountValid = r.valid && account?.isActive === true;
+        const rbac = accountValid && r.userId ? await container.rbacService.resolveForUser(r.userId) : { roleName: 'user', permissions: [] as string[] };
+        return {
+          valid: accountValid,
+          userId: r.userId ?? '',
+          email: r.email ?? '',
+          emailVerified: r.emailVerified ?? false,
+          role: rbac.roleName,
+          permissions: rbac.permissions,
+          aal: r.aal ?? 1,
+          mfaSatisfied: r.mfaSatisfied ?? false,
+          authTime: r.authTime?.toISOString() ?? '',
+          sessionCreatedAt: r.sessionCreatedAt?.toISOString() ?? '',
+          sessionExpiresAt: r.sessionExpiresAt?.toISOString() ?? '',
+          lastStepUpAt: r.lastStepUpAt?.toISOString() ?? '',
+          errorCode: accountValid ? (r.errorCode ?? '') : (r.valid ? 'ACCOUNT_DEACTIVATED' : (r.errorCode ?? '')),
+        };
+      } catch (err) {
+        if (err instanceof AuthSessionStoreUnavailableError) {
+          return {
+            valid: false, userId: '', email: '', emailVerified: false, role: 'user', permissions: [], aal: 0, mfaSatisfied: false,
+            authTime: '', sessionCreatedAt: '', sessionExpiresAt: '', lastStepUpAt: '',
+            errorCode: 'SESSION_STORE_UNAVAILABLE',
+          };
+        }
+        throw err;
+      }
+    },
+
+    async getUserById(userId) {
+      const profile = await container.getProfileUseCase.execute(userId).catch(() => null);
+      if (!profile) {
+        return { found: false };
+      }
+      return {
+        found: true,
+        user: {
+          userId: profile.id,
+          email: profile.email,
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          username: profile.username ?? '',
+          phoneNumber: profile.phoneNumber ?? '',
+          phoneVerified: profile.phoneVerified,
+          emailVerified: profile.emailVerified,
+          avatarUrl: profile.avatarUrl ?? '',
+          isActive: profile.isActive,
+          createdAt: profile.createdAt.toISOString(),
+          lastLoginAt: profile.lastLoginAt?.toISOString() ?? '',
+        },
+      };
+    },
+
+    async getUserByEmail(email) {
+      const { getPrismaClient } = await import('../../../adapters/outbound/persistence/prisma-client.js');
+      const { PrismaUserRepository } = await import('../../../adapters/outbound/persistence/prisma-user.repository.js');
+      const userRepo = new PrismaUserRepository(getPrismaClient());
+      const user = await userRepo.findByEmail(email);
+      if (!user) {
+        return { found: false };
+      }
+      // Route through toPublicUser so password_hash and any future sensitive
+      // field can never leak here just because a new column was added.
+      const profile = toPublicUser(user);
+      return {
+        found: true,
+        user: {
+          userId: profile.id,
+          email: profile.email,
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          username: profile.username ?? '',
+          phoneNumber: profile.phoneNumber ?? '',
+          phoneVerified: profile.phoneVerified,
+          emailVerified: profile.emailVerified,
+          avatarUrl: profile.avatarUrl ?? '',
+          isActive: profile.isActive,
+          createdAt: profile.createdAt.toISOString(),
+          lastLoginAt: profile.lastLoginAt?.toISOString() ?? '',
+        },
+      };
+    },
+
+    async batchGetUsers(userIds) {
+      const profiles = await Promise.allSettled(
+        userIds.map((id) => container.getProfileUseCase.execute(id)),
+      );
+      const users = profiles
+        .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof container.getProfileUseCase.execute>>> => r.status === 'fulfilled')
+        .map((r) => r.value)
+        .map((profile) => ({
+          userId: profile.id,
+          email: profile.email,
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          username: profile.username ?? '',
+          phoneNumber: profile.phoneNumber ?? '',
+          phoneVerified: profile.phoneVerified,
+          emailVerified: profile.emailVerified,
+          avatarUrl: profile.avatarUrl ?? '',
+          isActive: profile.isActive,
+          createdAt: profile.createdAt.toISOString(),
+          lastLoginAt: profile.lastLoginAt?.toISOString() ?? '',
+        }));
+      return { users };
+    },
+
+    async invalidateSession(sessionId) {
+      try {
+        // Route through the container's circuit-breaker-protected store so
+        // a Redis outage here fails closed the same way validation does.
+        const session = await container.sessionStore.findById(sessionId);
+        if (!session) {
+          return { success: false, errorCode: 'SESSION_NOT_FOUND' };
+        }
+        await container.sessionStore.revoke(sessionId, session.userId);
+        return { success: true, errorCode: '' };
+      } catch (err) {
+        if (err instanceof AuthSessionStoreUnavailableError) {
+          return { success: false, errorCode: 'SESSION_STORE_UNAVAILABLE' };
+        }
+        return { success: false, errorCode: 'INTERNAL_ERROR' };
+      }
+    },
+
+    async invalidateAllUserSessions(userId) {
+      try {
+        const revokedCount = await container.logoutAllUseCase.execute({
+          sessionId: '',
+          userId,
+          ipAddress: 'grpc',
+          userAgent: 'grpc',
+        });
+        return { success: true, revokedCount };
+      } catch {
+        return { success: false, revokedCount: 0 };
+      }
+    },
+
+    async healthCheck() {
+      return container.healthCheckUseCase.execute();
+    },
+  };
+}

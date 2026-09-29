@@ -1,0 +1,188 @@
+/**
+ * Application entrypoint.
+ * Boot sequence:
+ *   1. Validate environment variables (crash-fast if invalid)
+ *   2. Initialize Redis (with reconnection/circuit breaker)
+ *   3. Initialize PostgreSQL (via Prisma)
+ *   4. Wire DI container
+ *   5. Start HTTP server
+ *   6. Start gRPC server
+ *   7. Register graceful shutdown handlers
+ */
+import { validateEnv } from './infrastructure/config/env.js';
+import { logger } from './infrastructure/logger.js';
+import { initRedis, disconnectRedis } from './adapters/outbound/cache/redis-client.js';
+import { disconnectPrisma, getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
+import { createContainer } from './infrastructure/container.js';
+import { createHttpServer } from './server.js';
+import { OtpCleanupJob } from './infrastructure/jobs/otp-cleanup.job.js';
+import { AuditIpMaskJob } from './infrastructure/jobs/audit-ip-mask.job.js';
+import { EmailOutboxWorker } from './infrastructure/jobs/email-outbox.worker.js';
+import { PrismaEmailOutboxRepository } from './adapters/outbound/persistence/prisma-email-outbox.repository.js';
+import { ResendApiClient } from './adapters/outbound/notification/resend-api.client.js';
+import { resolveKeyRing } from './shared/crypto/key-ring.js';
+
+async function bootstrap() {
+  // Step 1: Validate environment
+  const env = validateEnv();
+  logger.info({ nodeEnv: env.NODE_ENV, port: env.PORT, grpcPort: env.GRPC_PORT }, '🚀 Auth Service starting...');
+
+  // Step 2: Initialize Redis
+  const redis = initRedis(env.REDIS_URL, env.REDIS_PASSWORD || undefined);
+
+  // Wait for Redis to be ready (max 10 seconds)
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Redis connection timeout (10s)')), 10000);
+    redis.once('ready', () => {
+      clearTimeout(timeout);
+      logger.info('[Bootstrap] Redis ready');
+      resolve();
+    });
+    redis.once('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code === 'ECONNREFUSED') {
+        // Redis is not running — continue in degraded mode if configured
+        if (env.ALLOW_DEGRADED_MODE) {
+          logger.warn('[Bootstrap] Redis unavailable — starting in degraded mode');
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          clearTimeout(timeout);
+          reject(err);
+        }
+      }
+    });
+  });
+
+  // Step 3–4: Wire DI container (also initializes Prisma connection)
+  const container = await createContainer(env, redis);
+  logger.info('[Bootstrap] DI container initialized');
+
+  // Seed default RBAC roles/permissions and promote configured superadmins.
+  const { promoted } = await container.rbacService.seedAndReconcile();
+  logger.info({ promoted }, '[Bootstrap] RBAC seeded; superadmins reconciled');
+
+  // Start background jobs
+  const prisma = getPrismaClient();
+  const outboxPayloadKeyRing = resolveKeyRing({
+    ringJson: env.OUTBOX_PAYLOAD_KEY_RING,
+    currentSecret: env.OUTBOX_PAYLOAD_ENCRYPTION_KEY ?? env.ENCRYPTION_KEY,
+  });
+  const serviceSecretKeyRing = resolveKeyRing({
+    ringJson: env.SERVICE_SECRET_KEY_RING,
+    currentSecret: env.SERVICE_SECRET,
+    previousSecret: env.SERVICE_SECRET_PREVIOUS,
+  });
+  const otpCleanupJob = new OtpCleanupJob(prisma);
+  otpCleanupJob.start();
+  logger.info('[Bootstrap] OTP cleanup job started');
+
+  const auditIpMaskJob = new AuditIpMaskJob(prisma, env.AUDIT_IP_RETENTION_DAYS);
+  auditIpMaskJob.start();
+  logger.info('[Bootstrap] Audit IP retention job started');
+
+  const emailOutboxWorker = new EmailOutboxWorker(
+    new PrismaEmailOutboxRepository(prisma),
+    new ResendApiClient({
+      apiKey: env.RESEND_API_KEY,
+      fromAddress: env.EMAIL_FROM_ADDRESS,
+      fromName: env.EMAIL_FROM_NAME,
+      ...(env.EMAIL_REPLY_TO && { replyTo: env.EMAIL_REPLY_TO }),
+    }),
+    env.EMAIL_FROM_NAME,
+    outboxPayloadKeyRing,
+  );
+  emailOutboxWorker.start();
+  logger.info('[Bootstrap] Email outbox worker started');
+
+  // Step 5: Start HTTP server
+  const app = createHttpServer(env, container);
+  app.listen(env.PORT);
+  logger.info({ port: env.PORT }, `[Bootstrap] HTTP server listening on port ${env.PORT}`);
+
+  // Step 6: Start gRPC server
+  // Defer gRPC import to avoid loading proto unnecessarily in tests
+  const { createGrpcServer } = await import('./adapters/inbound/grpc/grpc-server.js');
+  const { createGrpcHandlers } = await import('./adapters/inbound/grpc/grpc-handlers.js');
+
+  const grpcHandlers = createGrpcHandlers(container);
+  const allowedCallerIdentities = env.GRPC_ALLOWED_CALLER_IDENTITIES.split(',').map((s) => s.trim()).filter(Boolean);
+  if (env.NODE_ENV === 'production') {
+    const mtlsConfigured = !!(env.GRPC_TLS_CERT_PATH && env.GRPC_TLS_KEY_PATH && env.GRPC_TLS_CA_PATH);
+    if (!mtlsConfigured || allowedCallerIdentities.length === 0) {
+      logger.warn('[Security] Running production gRPC without mTLS! Traffic is protected only by the shared SERVICE_SECRET. This is acceptable only if the network is isolated (e.g. single-node K3s cluster).');
+    }
+  }
+  const methodScopes = env.GRPC_METHOD_SCOPES_JSON
+    ? JSON.parse(env.GRPC_METHOD_SCOPES_JSON) as Record<string, string[]>
+    : undefined;
+  await createGrpcServer(
+    env.GRPC_PORT,
+    {
+      serviceSecret: serviceSecretKeyRing,
+      ...(env.GRPC_TLS_CERT_PATH && { tlsCertPath: env.GRPC_TLS_CERT_PATH }),
+      ...(env.GRPC_TLS_KEY_PATH && { tlsKeyPath: env.GRPC_TLS_KEY_PATH }),
+      ...(env.GRPC_TLS_CA_PATH && { tlsCaPath: env.GRPC_TLS_CA_PATH }),
+      allowedCallerIdentities,
+      ...(methodScopes && { methodScopes }),
+    },
+    grpcHandlers,
+  );
+  logger.info({ port: env.GRPC_PORT }, `[Bootstrap] gRPC server listening on port ${env.GRPC_PORT}`);
+
+  logger.info('✅ Auth Service is fully operational');
+
+  // Step 7: Graceful shutdown
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ signal }, '[Shutdown] Graceful shutdown initiated...');
+
+    try {
+      // Stop accepting new HTTP connections
+      await app.server?.stop();
+      logger.info('[Shutdown] HTTP server stopped');
+
+      // Stop background jobs first
+      otpCleanupJob.stop();
+      logger.info('[Shutdown] OTP cleanup job stopped');
+      auditIpMaskJob.stop();
+      logger.info('[Shutdown] Audit IP retention job stopped');
+      emailOutboxWorker.stop();
+      logger.info('[Shutdown] Email outbox worker stopped');
+
+      // Flush Redis connections
+      await disconnectRedis();
+      logger.info('[Shutdown] Redis disconnected');
+
+      // Close Prisma / pg pool
+      await disconnectPrisma();
+      logger.info('[Shutdown] Database disconnected');
+
+      logger.info('[Shutdown] Graceful shutdown complete');
+      process.exit(0);
+    } catch (err) {
+      logger.error({ err }, '[Shutdown] Error during shutdown');
+      process.exit(1);
+    }
+  };
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+
+  // Catch uncaught exceptions — log and crash loudly
+  process.on('uncaughtException', (err) => {
+    logger.fatal({ err }, '[Fatal] Uncaught exception — crashing');
+    process.exit(1);
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    logger.fatal({ reason }, '[Fatal] Unhandled promise rejection — crashing');
+    process.exit(1);
+  });
+}
+
+bootstrap().catch((err) => {
+  logger.fatal({ err }, '[Fatal] Bootstrap failed');
+  process.exit(1);
+});

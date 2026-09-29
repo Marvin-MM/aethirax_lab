@@ -1,0 +1,205 @@
+syntax = "proto3";
+
+package auth;
+
+option java_package = "io.hylab.auth";
+option java_outer_classname = "AuthProto";
+
+// =============================================================================
+// Auth Service — gRPC Contract
+// This file is the stable inter-service contract. All downstream services
+// (financial-core, notifications, etc.) depend on it.
+//
+// BREAKING CHANGES: Removing or renaming fields/methods is breaking.
+// SAFE CHANGES:     Adding new optional fields or new RPC methods.
+// =============================================================================
+
+service AuthService {
+  // DEPRECATED — remove after the Priority 14 transition window once all
+  // callers (financial-core, see Priority 16) have cut over to
+  // ValidateSessionCookie. Kept functioning unchanged until then.
+  rpc ValidateSession(ValidateSessionRequest) returns (ValidateSessionResponse);
+
+  // v2 contract (Priority 4 design / Priority 14 implementation).
+  // Callers pass the WHOLE signed session cookie value as received from the
+  // browser and never parse cookie internals — this service is the only
+  // component that verifies the signature and resolves the session. Returns
+  // enriched claims (aal, mfa_satisfied, step-up freshness) so downstream
+  // services can enforce step-up requirements without a second round trip.
+  rpc ValidateSessionCookie(ValidateSessionCookieRequest) returns (ValidateSessionCookieResponse);
+
+  // Fetch a single user by their internal user ID
+  rpc GetUserById(GetUserByIdRequest) returns (UserResponse);
+
+  // Fetch a single user by email address
+  rpc GetUserByEmail(GetUserByEmailRequest) returns (UserResponse);
+
+  // Batch fetch multiple users by their IDs (for bulk operations)
+  rpc BatchGetUsers(BatchGetUsersRequest) returns (BatchGetUsersResponse);
+
+  // Invalidate a single session (e.g. on logout triggered by another service)
+  rpc InvalidateSession(InvalidateSessionRequest) returns (InvalidateSessionResponse);
+
+  // Invalidate ALL sessions for a user (e.g. account deletion from financial-core)
+  rpc InvalidateAllUserSessions(InvalidateAllUserSessionsRequest) returns (InvalidateAllUserSessionsResponse);
+
+  // Health check — returns status of Redis, DB, and degraded mode flag
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// ---------------------------------------------------------------------------
+// ValidateSession
+// ---------------------------------------------------------------------------
+
+message ValidateSessionRequest {
+  string session_id = 1;
+  // Optional context for audit logging
+  string ip_address = 2;
+  string user_agent = 3;
+}
+
+message ValidateSessionResponse {
+  bool valid = 1;
+  string user_id = 2;
+  string email = 3;
+  bool email_verified = 4;
+  // Error codes: SESSION_EXPIRED | SESSION_NOT_FOUND | SESSION_INVALID | CIRCUIT_OPEN
+  string error_code = 5;
+}
+
+// ---------------------------------------------------------------------------
+// ValidateSessionCookie (v2 — Priority 4 design, Priority 14 implementation)
+// ---------------------------------------------------------------------------
+
+message ValidateSessionCookieRequest {
+  // The full signed cookie value exactly as sent by the browser
+  // (e.g. "<base64url-session-id>.<base64url-hmac-signature>"). The caller
+  // never decodes or parses this — only this service verifies the signature.
+  string signed_cookie_value = 1;
+  // Optional context for audit logging
+  string ip_address = 2;
+  string user_agent = 3;
+}
+
+message ValidateSessionCookieResponse {
+  bool valid = 1;
+  string user_id = 2;
+  string email = 3;
+  bool email_verified = 4;
+  // Authenticator Assurance Level: 1 = password-only, 2 = MFA-satisfied.
+  int32 aal = 5;
+  bool mfa_satisfied = 6;
+  // All timestamps are ISO 8601 strings, empty when not applicable.
+  string auth_time = 7;
+  string session_created_at = 8;
+  string session_expires_at = 9;
+  string last_step_up_at = 10;
+  // Error codes: SESSION_EXPIRED | SESSION_NOT_FOUND | SESSION_INVALID |
+  // SESSION_STORE_UNAVAILABLE
+  string error_code = 11;
+  // Auth-level role name (default "user"). Distinct from org-level roles.
+  string role = 12;
+  // Effective auth-level permission keys granted by the role.
+  repeated string permissions = 13;
+}
+
+// ---------------------------------------------------------------------------
+// User messages (shared shape)
+// ---------------------------------------------------------------------------
+
+message UserData {
+  string user_id = 1;
+  string email = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string username = 5;      // Empty string if not set
+  string phone_number = 6;  // Empty string if not set
+  bool phone_verified = 7;
+  bool email_verified = 8;
+  string avatar_url = 9;    // Empty string if not set
+  bool is_active = 10;
+  string created_at = 11;   // ISO 8601 string
+  string last_login_at = 12; // ISO 8601 string, empty if never logged in
+}
+
+// ---------------------------------------------------------------------------
+// GetUserById
+// ---------------------------------------------------------------------------
+
+message GetUserByIdRequest {
+  string user_id = 1;
+}
+
+message UserResponse {
+  bool found = 1;
+  UserData user = 2;
+  string error_code = 3;
+}
+
+// ---------------------------------------------------------------------------
+// GetUserByEmail
+// ---------------------------------------------------------------------------
+
+message GetUserByEmailRequest {
+  string email = 1;
+}
+
+// UserResponse is reused for GetUserByEmail
+
+// ---------------------------------------------------------------------------
+// BatchGetUsers
+// ---------------------------------------------------------------------------
+
+message BatchGetUsersRequest {
+  repeated string user_ids = 1;
+}
+
+message BatchGetUsersResponse {
+  // Map of user_id -> UserData. Missing IDs are simply absent from the map.
+  repeated UserData users = 1;
+}
+
+// ---------------------------------------------------------------------------
+// InvalidateSession
+// ---------------------------------------------------------------------------
+
+message InvalidateSessionRequest {
+  string session_id = 1;
+}
+
+message InvalidateSessionResponse {
+  bool success = 1;
+  // Error codes: SESSION_NOT_FOUND | INTERNAL_ERROR
+  string error_code = 2;
+}
+
+// ---------------------------------------------------------------------------
+// InvalidateAllUserSessions
+// ---------------------------------------------------------------------------
+
+message InvalidateAllUserSessionsRequest {
+  string user_id = 1;
+}
+
+message InvalidateAllUserSessionsResponse {
+  bool success = 1;
+  int32 revoked_count = 2;
+  string error_code = 3;
+}
+
+// ---------------------------------------------------------------------------
+// HealthCheck
+// ---------------------------------------------------------------------------
+
+message HealthCheckRequest {
+  // Empty — no input needed
+}
+
+message HealthCheckResponse {
+  bool healthy = 1;
+  bool redis_ok = 2;
+  bool db_ok = 3;
+  bool degraded_mode = 4;
+  // Key-value pairs of circuit breaker name -> state (CLOSED/OPEN/HALF_OPEN)
+  map<string, string> circuit_breaker_states = 5;
+}

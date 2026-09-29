@@ -1,0 +1,418 @@
+// =============================================================================
+// Prisma Schema — Auth Service
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum OAuthProvider {
+  google
+  github
+}
+
+enum VerificationType {
+  email_verification
+  password_reset
+  // Priority 10: verifies ownership of users.pending_email before it is
+  // promoted to the active email. Distinct from the initial signup
+  // email_verification so the two flows' verification rows never collide.
+  email_change
+}
+
+enum OtpHashAlgorithm {
+  hmac_sha256
+  // Transitional value only — for in-flight rows created before the
+  // Priority 7 HMAC migration. OTPs expire in 10 minutes, so this value
+  // becomes unused shortly after the migration deploys; the legacy verify
+  // path is removed in a fast-follow cleanup once safe.
+  argon2id
+}
+
+enum MfaFactorType {
+  totp
+  // Schema scaffold only (Priority 11) — the committed next security phase
+  // for this financial-adjacent platform. No ceremony code exists yet.
+  webauthn
+}
+
+enum MfaFactorStatus {
+  pending
+  active
+  revoked
+}
+
+enum EmailOutboxStatus {
+  pending
+  processing
+  sent
+  failed
+}
+
+enum AuditEventType {
+  signup
+  login_success
+  login_failure
+  logout
+  logout_all
+  password_reset_requested
+  password_reset_completed
+  password_changed
+  email_verification_sent
+  email_verified
+  phone_verification_sent
+  phone_verified
+  oauth_linked
+  oauth_login
+  session_revoked
+  all_sessions_revoked
+  profile_updated
+  account_deactivated
+  email_change_requested
+  phone_updated
+  // --- Priority 3/10/11/12 additions ---
+  mfa_enabled
+  mfa_activated
+  mfa_disabled
+  mfa_verified
+  recovery_code_used
+  recovery_codes_regenerated
+  step_up_completed
+  oauth_link_added
+  oauth_link_removed
+  email_change_completed
+  phone_change_completed
+  session_version_incremented
+  password_breach_check_unavailable
+  admin_role_created
+  admin_role_updated
+  admin_role_deleted
+  admin_user_role_changed
+  admin_user_status_changed
+}
+
+enum AuditActorType {
+  user
+  service
+  system
+  admin
+}
+
+enum AuditSeverity {
+  info
+  warning
+  critical
+}
+
+// ---------------------------------------------------------------------------
+// users — Core identity record
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  email         String   @unique
+  // Priority 10: the new address during an in-progress email change. The
+  // active `email` column is never touched until the new address is
+  // verified — never set this directly except through that flow.
+  pending_email String?
+  password_hash String?
+  first_name    String
+  last_name     String
+  username      String?  @unique
+  phone_number  String?  @unique
+  phone_verified  Boolean @default(false)
+  email_verified  Boolean @default(false)
+  avatar_url    String?
+  is_active     Boolean  @default(true)
+  last_login_at DateTime? @db.Timestamptz
+  created_at    DateTime  @default(now()) @db.Timestamptz
+  updated_at    DateTime  @updatedAt @db.Timestamptz
+
+  // Priority 5: durable copy of the Redis-only session_version counter, for
+  // cold-start recovery only. Never read on the session validation hot path.
+  session_version Int @default(0)
+
+  // Priority 6: set on next successful login if the stored password fails
+  // the current policy. Login is never blocked — the client prompts a
+  // change at a convenient time.
+  password_upgrade_required Boolean @default(false)
+  password_upgrade_required_at DateTime? @db.Timestamptz
+  password_upgrade_grace_expires_at DateTime? @db.Timestamptz
+
+  // Priority 11: true once a TOTP factor has been activated. Login requires
+  // a second factor whenever this is true.
+  mfa_enabled Boolean @default(false)
+
+  // Auth-level (platform) role. Nullable = the default `user` role (resolved in
+  // code) so existing rows need no backfill. Distinct from org-level roles.
+  role_id String? @db.Uuid
+  role    Role?   @relation(fields: [role_id], references: [id], onDelete: SetNull)
+
+  // Relations
+  oauth_accounts      OAuthAccount[]
+  email_verifications EmailVerification[]
+  phone_verifications PhoneVerification[]
+  audit_logs          AuditLog[]
+  mfa_factors         UserMfaFactor[]
+  recovery_codes      UserRecoveryCode[]
+
+  @@index([email])
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// oauth_accounts — Links users to OAuth providers
+// ---------------------------------------------------------------------------
+
+// Priority 12: provider tokens are never persisted — they're used only
+// in-memory during callback processing, then discarded. This table is
+// purely a link record (which platform account ↔ which provider identity).
+model OAuthAccount {
+  id               String       @id @default(uuid()) @db.Uuid
+  user_id          String       @db.Uuid
+  provider         OAuthProvider
+  provider_user_id String
+  created_at       DateTime     @default(now()) @db.Timestamptz
+  updated_at       DateTime     @updatedAt @db.Timestamptz
+
+  // Relations
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([provider, provider_user_id])
+  @@index([user_id])
+  @@map("oauth_accounts")
+}
+
+// ---------------------------------------------------------------------------
+// email_verifications — OTPs for email verification and password reset
+// ---------------------------------------------------------------------------
+
+model EmailVerification {
+  id                 String           @id @default(uuid()) @db.Uuid
+  user_id            String           @db.Uuid
+  type               VerificationType
+  otp_hash           String           // HMAC-SHA256 (new) or argon2id (legacy in-flight rows)
+  otp_hash_algorithm OtpHashAlgorithm @default(hmac_sha256)
+  otp_secret_kid     String           @default("v1") @db.VarChar(50)
+  superseded_at      DateTime?        @db.Timestamptz
+  expires_at         DateTime         @db.Timestamptz
+  used_at            DateTime?        @db.Timestamptz
+  created_at         DateTime         @default(now()) @db.Timestamptz
+  ip_address         String
+
+  // Relations
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, type, used_at])
+  @@index([expires_at])
+  @@index([created_at])
+  @@map("email_verifications")
+}
+
+// ---------------------------------------------------------------------------
+// phone_verifications — OTPs for phone verification via Africa's Talking
+// ---------------------------------------------------------------------------
+
+model PhoneVerification {
+  id                 String           @id @default(uuid()) @db.Uuid
+  user_id            String           @db.Uuid
+  phone_number       String
+  otp_hash           String           // HMAC-SHA256 (new) or argon2id (legacy in-flight rows)
+  otp_hash_algorithm OtpHashAlgorithm @default(hmac_sha256)
+  otp_secret_kid     String           @default("v1") @db.VarChar(50)
+  superseded_at      DateTime?        @db.Timestamptz
+  expires_at         DateTime         @db.Timestamptz
+  used_at            DateTime?        @db.Timestamptz
+  created_at         DateTime         @default(now()) @db.Timestamptz
+  ip_address         String
+
+  // Relations
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, used_at])
+  @@index([created_at])
+  @@map("phone_verifications")
+}
+
+// ---------------------------------------------------------------------------
+// user_mfa_factors — TOTP (active) and WebAuthn (schema scaffold only)
+// ---------------------------------------------------------------------------
+
+model UserMfaFactor {
+  id                 String           @id @default(uuid()) @db.Uuid
+  user_id            String           @db.Uuid
+  type               MfaFactorType
+  status             MfaFactorStatus  @default(pending)
+  secret_encrypted   String?          // AES-256-GCM, TOTP secret only
+  webauthn_credential Json?           // Scaffold only — no ceremony code yet
+  label              String?          @db.VarChar(100)
+  created_at         DateTime         @default(now()) @db.Timestamptz
+  activated_at       DateTime?        @db.Timestamptz
+  expires_at         DateTime?        @db.Timestamptz // Pending factors expire 10 min after setup
+  last_used_at       DateTime?        @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, status])
+  @@map("user_mfa_factors")
+}
+
+// ---------------------------------------------------------------------------
+// user_recovery_codes — single-use, HMAC-hashed, ≥128-bit entropy codes
+// ---------------------------------------------------------------------------
+
+model UserRecoveryCode {
+  id         String    @id @default(uuid()) @db.Uuid
+  user_id    String    @db.Uuid
+  code_hash  String    // HMAC-SHA256
+  code_kid   String    @default("v1") @db.VarChar(50)
+  used_at    DateTime? @db.Timestamptz
+  created_at DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, used_at])
+  @@map("user_recovery_codes")
+}
+
+// ---------------------------------------------------------------------------
+// email_outbox — Priority 13: the only path any email takes. Resend is the
+// only provider; this table decouples enqueueing (synchronous, fast) from
+// delivery (async, retried with backoff). Workers claim rows via
+// SELECT ... FOR UPDATE SKIP LOCKED so concurrent workers never double-send.
+// `payload` must not retain raw OTPs after a row reaches `sent` — the
+// worker redacts sensitive fields in the same update that marks it sent.
+// ---------------------------------------------------------------------------
+
+model EmailOutbox {
+  id              String            @id @default(uuid()) @db.Uuid
+  to_address      String
+  template        String            @db.VarChar(100)
+  payload         Json
+  status          EmailOutboxStatus @default(pending)
+  attempts        Int               @default(0) @db.SmallInt
+  idempotency_key String?           @unique @db.VarChar(100)
+  last_error      String?
+  available_at    DateTime          @default(now()) @db.Timestamptz
+  created_at      DateTime          @default(now()) @db.Timestamptz
+  sent_at         DateTime?         @db.Timestamptz
+  locked_at       DateTime?         @db.Timestamptz
+  provider_message_id String?       @db.VarChar(255)
+
+  @@index([status, available_at])
+  @@map("email_outbox")
+}
+
+model EmailDeliveryEvent {
+  id                  String   @id @default(uuid()) @db.Uuid
+  provider_event_id   String   @unique @db.VarChar(255)
+  provider_message_id String?  @db.VarChar(255)
+  event_type          String   @db.VarChar(100)
+  occurred_at         DateTime @db.Timestamptz
+  metadata            Json?
+  created_at          DateTime @default(now()) @db.Timestamptz
+
+  @@index([provider_message_id, event_type])
+  @@map("email_delivery_events")
+}
+
+// ---------------------------------------------------------------------------
+// audit_logs — Auth-scoped audit trail.
+// Append-only: a DB trigger (see migration 202606XXXXXX_p3_audit_integrity)
+// rejects UPDATE/DELETE at the database layer. user_id deliberately has no
+// cascading delete — pseudonymization on account deletion happens in
+// audit_subject_map, never by touching these rows.
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id                      String          @id @default(uuid()) @db.Uuid
+  user_id                 String?         @db.Uuid
+  event_type              AuditEventType
+  ip_address              String
+  user_agent              String
+  metadata                Json?
+  actor_type              AuditActorType  @default(user)
+  service_caller_identity String?         @db.VarChar(255)
+  request_id              String?         @db.VarChar(100)
+  severity                AuditSeverity   @default(info)
+  created_at              DateTime        @default(now()) @db.Timestamptz
+
+  // Relations — intentionally NOT a Prisma-managed FK with cascade: the
+  // immutable audit row must survive user deletion. See audit_subject_map.
+  user User? @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([user_id, created_at(sort: Desc)])
+  @@index([event_type, created_at(sort: Desc)])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// audit_subject_map — the ONLY mutable record of "who" an audit row is
+// about. Pseudonymization on account deletion/deactivation updates this
+// table, never the immutable audit_logs rows themselves.
+// ---------------------------------------------------------------------------
+
+model AuditSubjectMap {
+  user_id            String    @id @db.Uuid
+  display_identifier String?   @db.VarChar(255)
+  ip_last_seen       String?   @db.Inet
+  created_at         DateTime  @default(now()) @db.Timestamptz
+  pseudonymized_at   DateTime? @db.Timestamptz
+
+  @@map("audit_subject_map")
+}
+
+// ---------------------------------------------------------------------------
+// RBAC — auth-level (platform) roles & permissions
+// ---------------------------------------------------------------------------
+// Distinct from any ORG-level roles in downstream services (payment-service /
+// financial-core). Every user has exactly one primary auth-level role (default
+// `user`). Superadmins (seeded from SUPERADMIN_EMAILS) manage roles, permission
+// assignments, and user↔role assignments. `is_system` roles/permissions are
+// seeded and cannot be deleted.
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  is_system   Boolean  @default(false)
+  created_at  DateTime @default(now()) @db.Timestamptz
+  updated_at  DateTime @updatedAt @db.Timestamptz
+
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  description String?
+  category    String?
+  is_system   Boolean  @default(false)
+  created_at  DateTime @default(now()) @db.Timestamptz
+
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  role_id       String @db.Uuid
+  permission_id String @db.Uuid
+
+  role       Role       @relation(fields: [role_id], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permission_id], references: [id], onDelete: Cascade)
+
+  @@id([role_id, permission_id])
+  @@index([permission_id])
+  @@map("role_permissions")
+}

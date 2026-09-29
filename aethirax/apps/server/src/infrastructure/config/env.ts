@@ -1,0 +1,296 @@
+import { z } from 'zod';
+
+// ---------------------------------------------------------------------------
+// Environment Schema — Zod v4 compatible
+// Validates all required environment variables at startup.
+// The service will crash immediately with a descriptive error if any are
+// missing or invalid — fail fast rather than behave unexpectedly at runtime.
+// ---------------------------------------------------------------------------
+
+
+/** Helper to parse a boolean env var */
+function envBool(def: 'true' | 'false') {
+  return z.preprocess((v) => {
+    if (v === 'true' || v === true) return true;
+    if (v === 'false' || v === false) return false;
+    return def === 'true';
+  }, z.boolean());
+}
+
+/**
+ * Converts empty-string env vars to `undefined` before validation.
+ *
+ * WHY: When an env var is present in the shell or .env file but has no value
+ * (e.g. `SERVICE_SECRET_PREVIOUS=`), process.env gives us an empty string "",
+ * NOT undefined. Zod's .optional() only skips validation for `undefined`, so
+ * a chain like z.string().min(32).optional() still runs min(32) against ""
+ * and fails. This helper normalises the empty string to undefined first so
+ * the subsequent .optional() can short-circuit correctly.
+ */
+function optStr(schema: z.ZodString) {
+  return z.preprocess((v) => (v === '' || v === undefined ? undefined : v), schema.optional());
+}
+
+function commaSeparatedAllowlist(itemSchema: z.ZodType<string>, label: string) {
+  return z.string().default('').superRefine((value, ctx) => {
+    for (const item of value.split(',').map((entry) => entry.trim()).filter(Boolean)) {
+      if (!itemSchema.safeParse(item).success) {
+        ctx.addIssue({ code: 'custom', message: `${label} contains an invalid value` });
+      }
+    }
+  });
+}
+
+const envSchema = z.object({
+  // ---- Server ---------------------------------------------------------------
+  PORT: z.preprocess((v) => Number(v ?? 5000), z.number().min(1).max(65535)),
+  GRPC_PORT: z.preprocess((v) => Number(v ?? 50051), z.number().min(1).max(65535)),
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  SERVICE_SECRET: z.string().min(32, 'SERVICE_SECRET must be at least 32 characters'),
+  SERVICE_SECRET_KEY_RING: z.string().optional(),
+  // Priority 14/15: rotatable — accept either during a rotation window so
+  // rotating the secret never requires a simultaneous deploy of both ends.
+  SERVICE_SECRET_PREVIOUS: optStr(z.string().min(32, 'SERVICE_SECRET_PREVIOUS must be at least 32 characters')),
+
+  // ---- gRPC mTLS (Priority 14) -----------------------------------------------
+  // Interim CN/SAN allowlist with manually-issued certs — no real PKI exists
+  // yet. All three paths must be set together to enable mTLS; when unset,
+  // the server falls back to plaintext + shared-secret-only auth (today's
+  // behavior), and per-method scope enforcement is skipped since there is
+  // no verified caller identity to key it by.
+  GRPC_TLS_CERT_PATH: z.string().optional(),
+  GRPC_TLS_KEY_PATH: z.string().optional(),
+  GRPC_TLS_CA_PATH: z.string().optional(),
+  // Comma-separated cert CNs/SANs allowed to call this service at all.
+  GRPC_ALLOWED_CALLER_IDENTITIES: z.string().default(''),
+  GRPC_METHOD_SCOPES_JSON: z.string().optional(),
+
+  // ---- Trust proxy (Priority 15) ---------------------------------------------
+  // Comma-separated CIDRs (e.g. ingress/load-balancer ranges). X-Forwarded-For
+  // is only honored when the immediate TCP peer is on this list — otherwise
+  // any client could spoof their IP to dodge per-IP rate limiting or forge
+  // the IP recorded in audit logs. Empty (default) means the header is never
+  // trusted and the raw socket address is used everywhere.
+  TRUSTED_PROXY_CIDRS: z.string().default(''),
+
+  // ---- Database -------------------------------------------------------------
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  DB_POOL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().int().min(1).max(50)),
+  DB_POOL_IDLE_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 60000), z.number().int().min(1000)),
+  DB_POOL_CONNECTION_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 5000), z.number().int().min(1000)),
+  DB_POOL_MAX_LIFETIME_SECONDS: z.preprocess((v) => Number(v ?? 1800), z.number().int().min(30)),
+
+  // ---- Redis ----------------------------------------------------------------
+  REDIS_URL: z.string().default('redis://localhost:6379'),
+  REDIS_PASSWORD: z.string().optional().default(''),
+
+  // ---- Session / Cookie -----------------------------------------------------
+  COOKIE_SECRET: z.string().min(32, 'COOKIE_SECRET must be at least 32 characters'),
+  COOKIE_KEY_RING: z.string().optional(),
+  // Priority 15: rotatable — accepted alongside COOKIE_SECRET during a
+  // rotation window so existing signed cookies don't all invalidate at once.
+  COOKIE_SECRET_PREVIOUS: optStr(z.string().min(32, 'COOKIE_SECRET_PREVIOUS must be at least 32 characters')),
+  // Priority 9: dedicated CSRF signing key — distinct from COOKIE_SECRET so
+  // a compromise of one does not compromise the other.
+  CSRF_SIGNING_KEY: z.string().min(32, 'CSRF_SIGNING_KEY must be at least 32 characters'),
+  CSRF_KEY_RING: z.string().optional(),
+  // Priority 15: rotatable, same pattern as COOKIE_SECRET_PREVIOUS.
+  CSRF_SIGNING_KEY_PREVIOUS: optStr(z.string().min(32, 'CSRF_SIGNING_KEY_PREVIOUS must be at least 32 characters')),
+  COOKIE_NAME: z.string().min(1).default('__hy_sid'),
+  // Empty string = host-only cookies (no Domain attribute emitted). Set to
+  // ".pitbox.fun" to share the session cookie across sibling subdomains
+  // (app.pitbox.fun ↔ auth.pitbox.fun ↔ finance.pitbox.fun) for platform SSO.
+  COOKIE_DOMAIN: z.string().default(''),
+  // SameSite for the session + CSRF cookies. 'lax' (default) is correct when
+  // the frontend lives on the SAME registrable domain as this service
+  // (e.g. app.pitbox.fun → auth.pitbox.fun). 'none' is a TEMPORARY fallback
+  // for a cross-site frontend (e.g. *.vercel.app → pitbox.fun): it forces
+  // Secure and makes the cookies third-party — Safari, Firefox, and Chrome
+  // incognito block third-party cookies regardless of this attribute, so
+  // treat 'none' as a stopgap while moving the frontend onto the same
+  // domain, never as the long-term configuration.
+  COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  SESSION_TTL_DAYS: z.preprocess((v) => Number(v ?? 7), z.number().min(1).max(365)),
+  SESSION_REMEMBER_TTL_DAYS: z.preprocess((v) => Number(v ?? 30), z.number().min(1).max(365)),
+
+  // ---- Argon2 ---------------------------------------------------------------
+  ARGON2_MEMORY_COST: z.preprocess((v) => Number(v ?? 65536), z.number().min(8192)),
+  ARGON2_TIME_COST: z.preprocess((v) => Number(v ?? 3), z.number().min(1)),
+  ARGON2_PARALLELISM: z.preprocess((v) => Number(v ?? 4), z.number().min(1)),
+
+  // ---- OTP HMAC (Priority 7) -------------------------------------------------
+  // Server-side secret for HMAC-SHA256 OTP hashing. Distinct from
+  // COOKIE_SECRET/ENCRYPTION_KEY — a compromise of one should not compromise
+  // the others. otp_secret_kid records which key-ring entry signed a row.
+  OTP_HMAC_SECRET: z.string().min(32, 'OTP_HMAC_SECRET must be at least 32 characters'),
+  OTP_HMAC_KEY_RING: z.string().optional(),
+
+  // ---- MFA (Priority 11) -----------------------------------------------------
+  // Distinct from OTP_HMAC_SECRET — recovery codes bypass the second factor
+  // entirely, so a compromise of one secret shouldn't compromise the other.
+  RECOVERY_CODE_HMAC_SECRET: z.string().min(32, 'RECOVERY_CODE_HMAC_SECRET must be at least 32 characters'),
+  RECOVERY_CODE_HMAC_KEY_RING: z.string().optional(),
+  TOTP_ENCRYPTION_KEY_RING: z.string().optional(),
+  MFA_TOTP_ISSUER: z.string().min(1).default('HyLab'),
+
+  // ---- OAuth — Google -------------------------------------------------------
+  GOOGLE_CLIENT_ID: z.string().min(1, 'GOOGLE_CLIENT_ID is required'),
+  GOOGLE_CLIENT_SECRET: z.string().min(1, 'GOOGLE_CLIENT_SECRET is required'),
+  GOOGLE_REDIRECT_URI: z.string().min(1, 'GOOGLE_REDIRECT_URI is required'),
+
+  // ---- OAuth — GitHub -------------------------------------------------------
+  GITHUB_CLIENT_ID: z.string().min(1, 'GITHUB_CLIENT_ID is required'),
+  GITHUB_CLIENT_SECRET: z.string().min(1, 'GITHUB_CLIENT_SECRET is required'),
+  GITHUB_REDIRECT_URI: z.string().min(1, 'GITHUB_REDIRECT_URI is required'),
+
+  // ---- Email (Priority 13: Resend is the only provider, dev and prod) -------
+  RESEND_API_KEY: z.string().min(1, 'RESEND_API_KEY is required'),
+  EMAIL_FROM_ADDRESS: z.string().email('EMAIL_FROM_ADDRESS must be a valid email'),
+  EMAIL_FROM_NAME: z.string().min(1).default('HyLab'),
+  EMAIL_REPLY_TO: z.string().email().optional(),
+  RESEND_WEBHOOK_SECRET: optStr(z.string().min(20)),
+  OUTBOX_PAYLOAD_ENCRYPTION_KEY: optStr(
+    z
+      .string()
+      .length(64, 'OUTBOX_PAYLOAD_ENCRYPTION_KEY must be exactly 64 hex characters (32 bytes)')
+      .regex(/^[0-9a-fA-F]{64}$/, 'OUTBOX_PAYLOAD_ENCRYPTION_KEY must be a hex string'),
+  ),
+  OUTBOX_PAYLOAD_KEY_RING: z.string().optional(),
+
+  // ---- Africa's Talking (SMS) -----------------------------------------------
+  AT_API_KEY: z.string().min(1, 'AT_API_KEY is required'),
+  AT_USERNAME: z.string().min(1, 'AT_USERNAME is required'),
+  AT_SENDER_ID: z.string().optional().default(''),
+
+  // ---- Encryption -----------------------------------------------------------
+  ENCRYPTION_KEY: z
+    .string()
+    .length(64, 'ENCRYPTION_KEY must be exactly 64 hex characters (32 bytes)')
+    .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY must be a hex string'),
+  ENCRYPTION_KEY_RING: z.string().optional(),
+
+  // ---- CORS -----------------------------------------------------------------
+  CORS_ORIGINS: z.string().min(1).default('http://localhost:3000'),
+
+  // ---- Frontend URLs --------------------------------------------------------
+  FRONTEND_URL: z.string().default('http://localhost:3000'),
+  FRONTEND_AFTER_OAUTH_URL: z.string().default('http://localhost:3000/auth/oauth-callback'),
+
+  // ---- Rate Limits ----------------------------------------------------------
+  RATE_LIMIT_LOGIN_MAX: z.preprocess((v) => Number(v ?? 10), z.number().positive()),
+  RATE_LIMIT_LOGIN_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
+  // Priority 8: third, stricter layer keyed on the (IP, account) pair —
+  // slows credential stuffing against one target from one source, on top
+  // of the per-IP and per-account (progressive backoff) limits.
+  RATE_LIMIT_LOGIN_IP_ACCOUNT_MAX: z.preprocess((v) => Number(v ?? 5), z.number().positive()),
+  RATE_LIMIT_LOGIN_IP_ACCOUNT_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
+  RATE_LIMIT_SIGNUP_MAX: z.preprocess((v) => Number(v ?? 5), z.number().positive()),
+  RATE_LIMIT_SIGNUP_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
+  RATE_LIMIT_SIGNUP_EMAIL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
+  RATE_LIMIT_SIGNUP_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
+  RATE_LIMIT_SIGNUP_IP_EMAIL_MAX: z.preprocess((v) => Number(v ?? 2), z.number().positive()),
+  RATE_LIMIT_SIGNUP_IP_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
+  RATE_LIMIT_PASSWORD_RESET_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
+  RATE_LIMIT_PASSWORD_RESET_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
+  RATE_LIMIT_VERIFY_EMAIL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
+  RATE_LIMIT_VERIFY_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
+  RATE_LIMIT_VERIFY_PHONE_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
+  RATE_LIMIT_VERIFY_PHONE_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
+  RATE_LIMIT_GLOBAL_MAX: z.preprocess((v) => Number(v ?? 100), z.number().positive()),
+  RATE_LIMIT_GLOBAL_WINDOW_MS: z.preprocess((v) => Number(v ?? 60000), z.number().positive()),
+
+  // ---- Audit retention --------------------------------------------------------
+  // audit_logs rows themselves are immutable and retained indefinitely (they
+  // are the security history). This only controls how long audit_subject_map
+  // keeps a live ip_last_seen value before it's masked.
+  AUDIT_IP_RETENTION_DAYS: z.preprocess((v) => Number(v ?? 90), z.number().positive()),
+
+  // ---- Circuit Breaker ------------------------------------------------------
+  CB_FAILURE_THRESHOLD: z.preprocess((v) => Number(v ?? 5), z.number().positive()),
+  CB_RESET_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 30000), z.number().positive()),
+  CB_CALL_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 5000), z.number().positive()),
+
+  // ---- Migrations -----------------------------------------------------------
+  RUN_MIGRATIONS_ON_START: envBool('false'),
+
+  // ---- Resilience -------------------------------------------------------------
+  // ALLOW_DEGRADED_MODE only affects startup tolerance: when true, the process
+  // boots even if Redis is unreachable. It does NOT enable any fallback
+  // authentication path — every session validation still fails closed (503)
+  // until Redis is reachable. Production should leave this false so the
+  // process crashes fast on a missing hard dependency instead of serving
+  // a permanently-unhealthy /health/ready.
+  ALLOW_DEGRADED_MODE: envBool('false'),
+
+  // ---- Superadmin bootstrap allowlist ---------------------------------------
+  // Comma-separated emails (and/or user ids) that are seeded as `superadmin`
+  // (the auth-level role with every platform permission). On startup, existing
+  // matching users are PROMOTED to superadmin (promote-only, never auto-demoted);
+  // on signup, a matching new user is created as superadmin. This is the ONLY
+  // bootstrap for platform authority — org-level roles in downstream services are
+  // separate. Empty (default) means no superadmins until one is assigned in-app.
+  SUPERADMIN_EMAILS: commaSeparatedAllowlist(z.string().email(), 'SUPERADMIN_EMAILS'),
+  SUPERADMIN_USER_IDS: commaSeparatedAllowlist(z.string().uuid(), 'SUPERADMIN_USER_IDS'),
+  OAUTH_FRONTEND_CALLBACK_URLS: z.string().default(''),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+/**
+ * Validates and returns the typed environment configuration.
+ * Crashes the process immediately if validation fails.
+ */
+export function validateEnv(): Env {
+  const result = envSchema.safeParse(process.env);
+
+  if (!result.success) {
+    console.error('❌ [Config] Environment validation failed. Refusing to start.');
+    console.error('');
+    const issues = result.error.issues;
+    for (const issue of issues) {
+      console.error(`  [${issue.path.join('.')}] ${issue.message}`);
+    }
+    console.error('');
+    console.error('Please check your .env file against .env.example');
+    process.exit(1);
+  }
+
+  return result.data;
+}
+
+// Export the validated, typed configuration singleton
+export const env = validateEnv();
+
+// Derived helpers
+export const isDevelopment = env.NODE_ENV === 'development';
+export const isProduction = env.NODE_ENV === 'production';
+export const isTest = env.NODE_ENV === 'test';
+
+// Parsed CORS origins list
+export const corsOrigins = env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+
+// ---- Superadmin bootstrap allowlist -----------------------------------------
+// Emails/ids seeded as `superadmin` on startup (promote-only) and on signup.
+// This is only the BOOTSTRAP; the effective role/permissions are then persisted
+// in the RBAC tables and managed in-app.
+const superadminEmails = new Set(
+  env.SUPERADMIN_EMAILS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+);
+const superadminUserIds = new Set(
+  env.SUPERADMIN_USER_IDS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+);
+
+/** True if this email/id is on the SUPERADMIN allowlist (bootstrap only). */
+export function isSuperadminSeed(email?: string | null, userId?: string | null): boolean {
+  if (email && superadminEmails.has(email.toLowerCase())) return true;
+  if (userId && superadminUserIds.has(userId.toLowerCase())) return true;
+  return false;
+}
+
+/** The configured superadmin emails (lowercased), for startup reconciliation. */
+export function getSuperadminEmails(): string[] {
+  return [...superadminEmails];
+}
+export function getSuperadminUserIds(): string[] {
+  return [...superadminUserIds];
+}
