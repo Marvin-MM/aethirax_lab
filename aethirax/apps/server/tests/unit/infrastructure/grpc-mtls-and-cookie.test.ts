@@ -16,10 +16,14 @@ import {
 } from '../../../src/adapters/inbound/grpc/grpc-server.js';
 import { createGrpcHandlers } from '../../../src/adapters/inbound/grpc/grpc-handlers.js';
 import { ValidateSessionCookieUseCase } from '../../../src/application/use-cases/validate-session-cookie.use-case.js';
-import { Session } from '../../../src/domain/entities/session.js';
+import { SessionService } from '../../../src/contexts/session/application/session.service.js';
+import { DEFAULT_SESSION_CLASS_POLICY } from '../../../src/contexts/session/domain/session-class.js';
+import { UaParserDeviceParser } from '../../../src/contexts/session/adapters/device-parser.js';
+import { noGeoIp } from '../../../src/contexts/session/adapters/geoip.js';
+import type { ISsoSessionStore } from '../../../src/contexts/session/ports/sso-session-store.port.js';
+import { createTestSessionService } from '../../helpers/in-memory-session-store.js';
 import { signCookie } from '../../../src/shared/crypto/cookie-signer.js';
 import { AuthSessionStoreUnavailableError } from '../../../src/shared/errors/index.js';
-import { createMockSessionStore } from '../../helpers/mocks.js';
 import type { Container } from '../../../src/infrastructure/container.js';
 
 const COOKIE_SECRET = 'test-cookie-secret-minimum-32-characters-long';
@@ -209,42 +213,23 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
 });
 
 describe('gRPC ValidateSessionCookie handler (Priority 14)', () => {
-  function buildContainerStub(sessionStore: ReturnType<typeof createMockSessionStore>): Container {
-    const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionStore, COOKIE_SECRET, 3600);
-    // The cookie handler resolves active status + legacy role/permissions via
-    // the cached account state — stub it to an active default `user`.
+  function buildContainerStub(sessionService: SessionService): Container {
+    const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionService, COOKIE_SECRET);
+    // Active status + legacy role/permissions come from the cached account state.
     const accountStateService = {
       get: async () => ({ isActive: true, roleName: 'user', permissions: [] as string[] }),
     };
     return { validateSessionCookieUseCase, accountStateService } as unknown as Container;
   }
 
+  const user = { id: 'user-1', email: 'user@example.com', emailVerified: true };
+
   test('returns enriched claims (aal, mfaSatisfied, authTime, lastStepUpAt) for a valid AAL2 session', async () => {
-    const session = new Session({
-      sessionId: 'sess-1',
-      userId: 'user-1',
-      email: 'user@example.com',
-      emailVerified: true,
-      userAgent: 'ua',
-      ipAddress: '1.2.3.4',
-      deviceInfo: 'desktop',
-      createdAt: new Date(Date.now() - 60_000).toISOString(),
-      lastSeenAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      absoluteExpiresAt: new Date(Date.now() + 1_000_000).toISOString(),
-      sessionVersion: 0,
-      aal: 2,
-      authTime: new Date(Date.now() - 60_000).toISOString(),
-      lastStepUpAt: new Date(Date.now() - 10_000).toISOString(),
-    });
+    const sessions = createTestSessionService();
+    const { secret } = await sessions.issue({ user, sessionClass: 'standard', authEvents: [{ method: 'password' }, { method: 'totp' }], ipAddress: '1.2.3.4', userAgent: 'ua' });
+    const handlers = createGrpcHandlers(buildContainerStub(sessions));
 
-    const sessionStore = createMockSessionStore({
-      findById: async (id) => (id === 'sess-1' ? session : null),
-      getUserSessionVersion: async () => 0,
-    });
-    const handlers = createGrpcHandlers(buildContainerStub(sessionStore));
-
-    const cookieValue = await signCookie('sess-1', COOKIE_SECRET);
+    const cookieValue = await signCookie(secret, COOKIE_SECRET);
     const result = await handlers.validateSessionCookie(cookieValue, '1.2.3.4', 'ua');
 
     expect(result.valid).toBe(true);
@@ -257,15 +242,25 @@ describe('gRPC ValidateSessionCookie handler (Priority 14)', () => {
     expect(result.sessionExpiresAt).not.toBe('');
   });
 
-  test('returns SESSION_STORE_UNAVAILABLE rather than throwing when Redis is down', async () => {
-    const sessionStore = createMockSessionStore({
-      findById: async () => {
-        throw new AuthSessionStoreUnavailableError();
-      },
-    });
-    const handlers = createGrpcHandlers(buildContainerStub(sessionStore));
+  test('accepts the hosted cookie format (raw secret) as well as the legacy signed format', async () => {
+    const sessions = createTestSessionService();
+    const { secret } = await sessions.issue({ user, sessionClass: 'standard', authEvents: [{ method: 'password' }], ipAddress: '1.2.3.4', userAgent: 'ua' });
+    const handlers = createGrpcHandlers(buildContainerStub(sessions));
+    const result = await handlers.validateSessionCookie(secret, '1.2.3.4', 'ua');
+    expect(result.valid).toBe(true);
+    expect(result.aal).toBe(1);
+  });
 
-    const cookieValue = await signCookie('sess-1', COOKIE_SECRET);
+  test('returns SESSION_STORE_UNAVAILABLE rather than throwing when Redis is down', async () => {
+    const store = new Proxy({} as ISsoSessionStore, {
+      get: () => async () => { throw new AuthSessionStoreUnavailableError(); },
+    });
+    const sessions = new SessionService(store, DEFAULT_SESSION_CLASS_POLICY, {
+      loadDurableVersion: async () => 0, device: new UaParserDeviceParser(), geo: noGeoIp, migrateLegacyRecords: true,
+    });
+    const handlers = createGrpcHandlers(buildContainerStub(sessions));
+
+    const cookieValue = await signCookie('S'.repeat(43), COOKIE_SECRET);
     const result = await handlers.validateSessionCookie(cookieValue, '1.2.3.4', 'ua');
 
     expect(result.valid).toBe(false);
@@ -273,31 +268,12 @@ describe('gRPC ValidateSessionCookie handler (Priority 14)', () => {
   });
 
   test('rejects a session whose version no longer matches the live counter (revoke-all)', async () => {
-    const session = new Session({
-      sessionId: 'sess-2',
-      userId: 'user-1',
-      email: 'user@example.com',
-      emailVerified: true,
-      userAgent: 'ua',
-      ipAddress: '1.2.3.4',
-      deviceInfo: 'desktop',
-      createdAt: new Date().toISOString(),
-      lastSeenAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      absoluteExpiresAt: new Date(Date.now() + 1_000_000).toISOString(),
-      sessionVersion: 0,
-      aal: 1,
-      authTime: new Date().toISOString(),
-      lastStepUpAt: null,
-    });
+    const sessions = createTestSessionService();
+    const { secret } = await sessions.issue({ user, sessionClass: 'standard', authEvents: [{ method: 'password' }], ipAddress: '1.2.3.4', userAgent: 'ua' });
+    await sessions.memory.incrementUserVersion('user-1'); // bumped — revoked
+    const handlers = createGrpcHandlers(buildContainerStub(sessions));
 
-    const sessionStore = createMockSessionStore({
-      findById: async (id) => (id === 'sess-2' ? session : null),
-      getUserSessionVersion: async () => 1, // bumped — revoked
-    });
-    const handlers = createGrpcHandlers(buildContainerStub(sessionStore));
-
-    const cookieValue = await signCookie('sess-2', COOKIE_SECRET);
+    const cookieValue = await signCookie(secret, COOKIE_SECRET);
     const result = await handlers.validateSessionCookie(cookieValue, '1.2.3.4', 'ua');
 
     expect(result.valid).toBe(false);

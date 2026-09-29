@@ -4,7 +4,9 @@
 import { describe, test, expect } from 'bun:test';
 import Elysia from 'elysia';
 import { generateCsrfToken, verifyCsrfToken, CSRF_ANONYMOUS_BINDING } from '../../../src/shared/crypto/csrf-signer.js';
-import { createCsrfPlugin, setCsrfCookie } from '../../../src/adapters/inbound/http/middleware/csrf.middleware.js';
+import { createCsrfPlugin } from '../../../src/adapters/inbound/http/middleware/csrf.middleware.js';
+import { SessionCookies } from '../../../src/contexts/session/adapters/http/session-cookies.js';
+import { DEFAULT_SESSION_CLASS_POLICY } from '../../../src/contexts/session/domain/session-class.js';
 import { appendSetCookie } from '../../../src/shared/http/set-cookie.js';
 
 const SECRET = 'test-csrf-signing-key-at-least-32-chars-long';
@@ -43,60 +45,25 @@ describe('csrf-signer (Priority 9)', () => {
   });
 });
 
-describe('setCsrfCookie (Priority 9: rotates with session)', () => {
-  test('issues a cookie bound to the given session ID, verifiable with that session', () => {
-    const set = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set, sessionId: 'new-session-id', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '', sameSite: 'lax' });
+/** Plain-HTTP, non-localhost origin: hosted cookies carry no __Host- prefix. */
+function testCookies(): SessionCookies {
+  return new SessionCookies({
+    publicOrigin: 'http://auth.test',
+    classPolicy: DEFAULT_SESSION_CLASS_POLICY,
+    cookieKeyRing: 'cookie-signing-key-at-least-32-characters',
+    csrfKeyRing: SECRET,
+    legacy: { enabled: true, name: 'aethirax_sid', domain: '', sameSite: 'lax', secure: false },
+  });
+}
 
+describe('SessionCookies.issueCsrf (rotates with the session)', () => {
+  test('issues a readable token bound to the session handle', () => {
+    const set = { headers: {} as Record<string, unknown> };
+    const token = testCookies().issueCsrf(set, 'ses_abc');
+    expect(verifyCsrfToken(token, 'ses_abc', SECRET)).toBe(true);
+    expect(verifyCsrfToken(token, 'ses_other', SECRET)).toBe(false);
     const cookies = set.headers['set-cookie'] as string[];
-    expect(Array.isArray(cookies)).toBe(true);
-    const [cookieLine] = cookies;
-    const token = cookieLine!.split(';')[0]!.split('=')[1]!;
-    expect(verifyCsrfToken(token, 'new-session-id', SECRET)).toBe(true);
-  });
-
-  test('uses the __Host- prefix when secure, omitting it when not', () => {
-    const secureSet = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set: secureSet, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '', sameSite: 'lax' });
-    expect((secureSet.headers['set-cookie'] as string[])[0]).toContain('__Host-csrf=');
-
-    const devSet = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set: devSet, sessionId: 's1', csrfSigningKey: SECRET, secure: false, ttlSeconds: 3600, domain: '', sameSite: 'lax' });
-    expect((devSet.headers['set-cookie'] as string[])[0]).toContain('csrf=');
-    expect((devSet.headers['set-cookie'] as string[])[0]).not.toContain('__Host-');
-  });
-
-  test('is NOT HttpOnly — the frontend must be able to read it to echo as a header', () => {
-    const set = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '', sameSite: 'lax' });
-    expect((set.headers['set-cookie'] as string[])[0]).not.toContain('HttpOnly');
-  });
-});
-
-describe('csrf cookie with a configured cookie domain (subdomain SPA support)', () => {
-  test('uses the bare name + Domain attribute instead of __Host- so a sibling-subdomain SPA can read it', () => {
-    const set = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '.example.com', sameSite: 'lax' });
-    const cookie = (set.headers['set-cookie'] as string[])[0]!;
-    expect(cookie.startsWith('csrf=')).toBe(true);
-    expect(cookie).not.toContain('__Host-');
-    expect(cookie).toContain('Domain=.example.com');
-    expect(cookie).toContain('SameSite=Lax');
-  });
-
-  test('SameSite=None forces Secure even when secure=false', () => {
-    const set = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: false, ttlSeconds: 3600, domain: '', sameSite: 'none' });
-    const cookie = (set.headers['set-cookie'] as string[])[0]!;
-    expect(cookie).toContain('SameSite=None');
-    expect(cookie).toContain('Secure');
-  });
-
-  test('returns the token it set so /csrf can expose it in the body', () => {
-    const set = { headers: {} as Record<string, unknown> };
-    const token = setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '', sameSite: 'lax' });
-    expect(verifyCsrfToken(token, 's1', SECRET)).toBe(true);
-    expect((set.headers['set-cookie'] as string[])[0]).toContain(token);
+    expect(cookies.some((c) => c.startsWith(`aethirax_csrf=${token}`) && !c.includes('HttpOnly'))).toBe(true);
   });
 });
 
@@ -126,16 +93,30 @@ describe('csrf middleware Origin/Referer enforcement', () => {
         set.status = err.statusCode ?? 500;
         return { error: { code: err.code ?? 'INTERNAL_ERROR' } };
       })
-      .use(createCsrfPlugin({
-        csrfSigningKey: SECRET,
-        secure: false,
-        allowedOrigins: ['http://frontend.local'],
-        anonymousCookieTtlSeconds: 3600,
-        cookieDomain: '',
-        sameSite: 'lax',
-      }))
+      .use(createCsrfPlugin({ cookies: testCookies(), allowedOrigins: ['http://frontend.local'] }))
       .post('/mutate', () => ({ ok: true }));
   }
+
+  test('accepts a mutating request with an allowed Origin and a matching anonymous token', async () => {
+    const token = generateCsrfToken(CSRF_ANONYMOUS_BINDING, SECRET);
+    const response = await makeApp().handle(new Request('http://localhost/mutate', {
+      method: 'POST',
+      headers: { origin: 'http://frontend.local', cookie: `aethirax_csrf=${token}`, 'x-csrf-token': token },
+    }));
+    expect(response.status).toBe(200);
+  });
+
+  test('rejects a header token that does not match the cookie (403 CSRF_TOKEN_INVALID)', async () => {
+    const token = generateCsrfToken(CSRF_ANONYMOUS_BINDING, SECRET);
+    const other = generateCsrfToken(CSRF_ANONYMOUS_BINDING, SECRET);
+    const response = await makeApp().handle(new Request('http://localhost/mutate', {
+      method: 'POST',
+      headers: { origin: 'http://frontend.local', cookie: `aethirax_csrf=${token}`, 'x-csrf-token': other },
+    }));
+    const body = await response.json() as { error: { code: string } };
+    expect(response.status).toBe(403);
+    expect(body.error.code).toBe('CSRF_TOKEN_INVALID');
+  });
 
   test('rejects mutating requests with a missing Origin/Referer', async () => {
     const token = generateCsrfToken(CSRF_ANONYMOUS_BINDING, SECRET);

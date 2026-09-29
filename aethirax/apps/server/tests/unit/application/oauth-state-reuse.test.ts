@@ -45,7 +45,6 @@ function buildUseCase() {
     auditRepo,
     cacheStore,
     () => provider,
-    { sessionTtlDays: 7 },
   );
 
   return { useCase, cacheStore };
@@ -59,7 +58,7 @@ describe('OAuth state one-time use (Priority 9)', () => {
     const first = await useCase.execute({
       provider: 'google', code: 'code-1', state: 'state-1', userAgent: 'ua', ipAddress: '127.0.0.1',
     });
-    expect(first.sessionId).toBeString();
+    expect(first.sessionSecret).toBeString();
 
     await expect(
       useCase.execute({ provider: 'google', code: 'code-1', state: 'state-1', userAgent: 'ua', ipAddress: '127.0.0.1' }),

@@ -11,7 +11,6 @@ import type {
   IRateLimiter,
   IOtpHasher,
   ICacheStore,
-  ISessionStore,
 } from '../../ports/outbound/index.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { AuditEventType } from '../../shared/types/index.js';
@@ -21,6 +20,7 @@ import {
   OTP_MAX_ATTEMPTS,
   OTP_ATTEMPT_KEY_PREFIX,
 } from '../../shared/constants.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
 
 // ---------------------------------------------------------------------------
 // Send Email Verification OTP
@@ -89,7 +89,7 @@ export class ConfirmEmailVerificationUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
   ) {}
 
   async execute(params: {
@@ -141,7 +141,7 @@ export class ConfirmEmailVerificationUseCase {
     // at creation, so without this the user keeps presenting stale `false` to
     // downstream services (e.g. a product's verified-email gate)
     // until they log out and back in.
-    await this.sessionStore.markEmailVerified(params.userId);
+    await this.sessions.markEmailVerified(params.userId);
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),

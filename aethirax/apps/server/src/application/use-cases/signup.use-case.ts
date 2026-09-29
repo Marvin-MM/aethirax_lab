@@ -9,14 +9,14 @@ import type {
   IAuditLogRepository,
   IAuditSubjectMapRepository,
 } from '../../ports/outbound/index.js';
-import type { ISessionStore } from '../../ports/outbound/index.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
+import type { SessionClass } from '../../contexts/session/domain/session-class.js';
 import type { IRateLimiter } from '../../ports/outbound/index.js';
 import type { IVerificationRepository } from '../../ports/outbound/index.js';
 import type { IOtpHasher } from '../../ports/outbound/index.js';
 import { Email } from '../../domain/value-objects/email.js';
 import { contextWordsFromEmail } from '../../domain/value-objects/password-blocklist.js';
 import { Password } from '../../domain/value-objects/password.js';
-import { Session } from '../../domain/entities/session.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { ConflictError, RateLimitError } from '../../shared/errors/index.js';
 import { AuditEventType } from '../../shared/types/index.js';
@@ -40,8 +40,10 @@ export interface SignupInput {
 
 export interface SignupOutput {
   user: UserProfile;
-  sessionId: string;
-  sessionExpiresAt: Date;
+  /** Cookie secret of the new SSO session (never logged or returned by APIs). */
+  sessionSecret: string;
+  sessionHandle: string;
+  sessionClass: SessionClass;
 }
 
 export class SignupUseCase {
@@ -49,7 +51,7 @@ export class SignupUseCase {
     private readonly userRepo: IUserRepository,
     private readonly passwordHasher: IPasswordHasher,
     private readonly otpHasher: IOtpHasher,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly verificationRepo: IVerificationRepository,
     private readonly emailSender: IEmailSender,
     private readonly auditRepo: IAuditLogRepository,
@@ -63,8 +65,6 @@ export class SignupUseCase {
       signupEmailRateWindowMs: number;
       signupIpEmailRateMax: number;
       signupIpEmailRateWindowMs: number;
-      sessionTtlDays: number;
-      rememberMeTtlDays: number;
     },
     private readonly rbac: RbacService,
   ) {}
@@ -152,21 +152,14 @@ export class SignupUseCase {
       roleId,
     });
 
-    // Create session
-    const ttlDays = input.rememberMe ? this.config.rememberMeTtlDays : this.config.sessionTtlDays;
-    const ttlSeconds = ttlDays * 24 * 60 * 60;
-    const session = Session.create({
-      userId: user.id,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      userAgent: input.userAgent,
+    // Legacy direct signup signs the user in immediately (D12 contract).
+    const { secret, session } = await this.sessions.issue({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      sessionClass: input.rememberMe ? 'remembered' : 'standard',
+      authEvents: [{ method: 'password' }],
       ipAddress: input.ipAddress,
-      ttlSeconds,
-      lastStepUpAt: new Date(),
+      userAgent: input.userAgent,
     });
-
-    await this.sessionStore.create(session, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(user.id, session.sessionId, ttlSeconds);
 
     // Emit signup audit event (do not await — fire and forget for performance)
     void this.auditRepo.create({
@@ -192,8 +185,9 @@ export class SignupUseCase {
 
     return {
       user: userProfile,
-      sessionId: session.sessionId,
-      sessionExpiresAt: session.expiresAt,
+      sessionSecret: secret,
+      sessionHandle: session.handle,
+      sessionClass: session.sessionClass,
     };
   }
 

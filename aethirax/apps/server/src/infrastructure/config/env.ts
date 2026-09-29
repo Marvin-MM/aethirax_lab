@@ -121,8 +121,42 @@ const envSchema = z.object({
   // treat 'none' as a stopgap while moving the frontend onto the same
   // domain, never as the long-term configuration.
   COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
-  SESSION_TTL_DAYS: z.preprocess((v) => Number(v ?? 7), z.number().min(1).max(365)),
-  SESSION_REMEMBER_TTL_DAYS: z.preprocess((v) => Number(v ?? 30), z.number().min(1).max(365)),
+
+  // ---- Public origin / issuer (§8.2, §20) ------------------------------------
+  // The single public origin of Aethirax (the OIDC issuer). Must be HTTPS in
+  // production; `iss` in every token equals it exactly.
+  PUBLIC_ORIGIN: z.string().url().default('http://localhost:5000').transform((v) => v.replace(/\/+$/, '')),
+
+  // ---- SSO session classes (§7.2) ---------------------------------------------
+  SESSION_STANDARD_IDLE_SECONDS: z.coerce.number().int().min(60).default(24 * 3600),
+  SESSION_STANDARD_ABSOLUTE_SECONDS: z.coerce.number().int().min(60).default(7 * 24 * 3600),
+  SESSION_REMEMBERED_IDLE_SECONDS: z.coerce.number().int().min(60).default(7 * 24 * 3600),
+  SESSION_REMEMBERED_ABSOLUTE_SECONDS: z.coerce.number().int().min(60).default(30 * 24 * 3600),
+  SESSION_ADMIN_IDLE_SECONDS: z.coerce.number().int().min(60).default(15 * 60),
+  SESSION_ADMIN_ABSOLUTE_SECONDS: z.coerce.number().int().min(60).default(4 * 3600),
+  // Transition window (§7.1): convert pre-remediation Redis session records on
+  // first use. Remove (set false) one absolute lifetime (30 days) after deploy.
+  SESSION_LEGACY_RECORD_MIGRATION: envBool('true'),
+  // Decision D12: the legacy direct-login HTTP API (and its shared-domain
+  // cookie) stays available until consumers migrate to OIDC. Deprecated.
+  LEGACY_DIRECT_AUTH_API_ENABLED: envBool('true'),
+  // Optional MaxMind GeoLite2/GeoIP2 database (City or Country) for coarse
+  // session location.
+  GEOIP_DB_PATH: optStr(z.string().min(1)),
+
+  // ---- Private Interaction API (§17.3) -----------------------------------------
+  // Separate listener, never routed publicly. Only the hosted web app calls it,
+  // authenticated with INTERNAL_API_SECRET (rotatable) and optionally mTLS.
+  INTERNAL_API_PORT: z.coerce.number().int().min(1).max(65535).default(5001),
+  INTERNAL_API_HOST: z.string().min(1).default('127.0.0.1'),
+  INTERNAL_API_SECRET: z.string().min(32, 'INTERNAL_API_SECRET must be at least 32 characters'),
+  INTERNAL_API_SECRET_PREVIOUS: optStr(z.string().min(32)),
+  INTERNAL_API_KEY_RING: z.string().optional(),
+  // Identity of the hosted web app (mTLS certificate CN/SAN, or the key-ring
+  // kid when only the shared secret is used). Trusted client-IP/User-Agent
+  // headers are accepted only from this identity.
+  WEB_APP_IDENTITY: z.string().min(1).default('web'),
+  INTERACTION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
 
   // ---- Argon2 ---------------------------------------------------------------
   ARGON2_MEMORY_COST: z.preprocess((v) => Number(v ?? 65536), z.number().min(8192)),
@@ -243,14 +277,25 @@ const envSchema = z.object({
   OAUTH_FRONTEND_CALLBACK_URLS: z.string().default(''),
 });
 
-export type Env = z.infer<typeof envSchema>;
+const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
+  if (env.NODE_ENV === 'production' && !env.PUBLIC_ORIGIN.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['PUBLIC_ORIGIN'], message: 'PUBLIC_ORIGIN must be https:// in production' });
+  }
+  for (const cls of ['STANDARD', 'REMEMBERED', 'ADMIN'] as const) {
+    if (env[`SESSION_${cls}_ABSOLUTE_SECONDS`] < env[`SESSION_${cls}_IDLE_SECONDS`]) {
+      ctx.addIssue({ code: 'custom', path: [`SESSION_${cls}_ABSOLUTE_SECONDS`], message: 'absolute lifetime must be >= idle timeout' });
+    }
+  }
+});
+
+export type Env = z.infer<typeof refinedEnvSchema>;
 
 /**
  * Validates and returns the typed environment configuration.
  * Crashes the process immediately if validation fails.
  */
 export function validateEnv(): Env {
-  const result = envSchema.safeParse(process.env);
+  const result = refinedEnvSchema.safeParse(process.env);
 
   if (!result.success) {
     console.error('❌ [Config] Environment validation failed. Refusing to start.');

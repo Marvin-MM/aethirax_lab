@@ -17,13 +17,11 @@ import type {
   IOtpHasher,
   ICacheStore,
   IPreAuthTokenStore,
-  ISessionStore,
   IPasswordHasher,
 } from '../../ports/outbound/index.js';
 import { encryptWithKeyRing, decryptWithKeyRing } from '../../shared/crypto/encryption.js';
 import type { KeyLike } from '../../shared/crypto/key-ring.js';
 import { generateRecoveryCodes, normalizeRecoveryCode } from '../../shared/crypto/recovery-codes.js';
-import { Session } from '../../domain/entities/session.js';
 import { AuthError, NotFoundError, OtpError } from '../../shared/errors/index.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import {
@@ -34,11 +32,13 @@ import {
   STEP_UP_MAX_ATTEMPTS,
   STEP_UP_ATTEMPT_WINDOW_SECONDS,
 } from '../../shared/constants.js';
-import { resolveSessionVersion } from '../shared/session-version.js';
 import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js';
 import { bestEffort } from '../shared/best-effort.js';
 import { Password } from '../../domain/value-objects/password.js';
 import { sha256Hex, constantTimeEquals } from '../../shared/crypto/hash.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
+import type { SessionClass } from '../../contexts/session/domain/session-class.js';
+import type { AuthenticationEvent } from '../../contexts/credential/domain/assurance.js';
 import { assertSecondFactorRemovalAllowed } from '../../contexts/credential/domain/password-policy.js';
 import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
 
@@ -286,10 +286,9 @@ export class VerifyMfaChallengeUseCase {
     private readonly recoveryCodeHasher: IOtpHasher,
     private readonly preAuthTokenStore: IPreAuthTokenStore,
     private readonly cacheStore: ICacheStore,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
-    private readonly config: { sessionTtlDays: number; rememberMeTtlDays: number },
   ) {}
 
   async execute(params: {
@@ -300,7 +299,9 @@ export class VerifyMfaChallengeUseCase {
     userAgent: string;
     /** Value of the browser-binding cookie set by the password step, if any. */
     browserBinding?: string;
-  }): Promise<{ sessionId: string; sessionExpiresAt: Date; userId: string; email: string }> {
+    /** Secret of the session this browser already had, if any: rotated out on success. */
+    currentSessionSecret?: string | null;
+  }): Promise<{ sessionSecret: string; sessionHandle: string; sessionClass: SessionClass; userId: string; email: string }> {
     const data = await this.preAuthTokenStore.get(params.preAuthToken);
     if (!data) {
       throw new OtpError('This login challenge has expired. Please log in again.', 'OTP_EXPIRED');
@@ -364,23 +365,17 @@ export class VerifyMfaChallengeUseCase {
     // Single-use — destroy now that the outcome is final.
     await this.preAuthTokenStore.destroy(params.preAuthToken);
 
-    const ttlDays = params.rememberMe ? this.config.rememberMeTtlDays : this.config.sessionTtlDays;
-    const ttlSeconds = ttlDays * 24 * 60 * 60;
-    const sessionVersion = await resolveSessionVersion(this.sessionStore, user.id, user.sessionVersion);
-    const session = Session.create({
-      userId: user.id,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      userAgent: params.userAgent,
+    const primary: AuthenticationEvent = data.primary?.method === 'federated'
+      ? { method: 'federated', provider: data.primary.provider }
+      : { method: 'password' };
+    const { secret, session } = await this.sessions.issue({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      sessionClass: (params.rememberMe ?? data.rememberMe) ? 'remembered' : 'standard',
+      authEvents: [primary, usedRecoveryCode ? { method: 'recovery_code' } : { method: 'totp' }],
       ipAddress: params.ipAddress,
-      ttlSeconds,
-      sessionVersion,
-      aal: 2, // MFA satisfied
-      lastStepUpAt: new Date(),
+      userAgent: params.userAgent,
+      replaceSecret: params.currentSessionSecret ?? null,
     });
-
-    await this.sessionStore.create(session, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(user.id, session.sessionId, ttlSeconds);
     bestEffort(this.userRepo.update(user.id, { lastLoginAt: new Date() }));
 
     void this.auditRepo.create({
@@ -401,8 +396,9 @@ export class VerifyMfaChallengeUseCase {
     }
 
     return {
-      sessionId: session.sessionId,
-      sessionExpiresAt: session.expiresAt,
+      sessionSecret: secret,
+      sessionHandle: session.handle,
+      sessionClass: session.sessionClass,
       userId: user.id,
       email: user.email,
     };
@@ -421,14 +417,15 @@ export class StepUpUseCase {
     private readonly totpService: ITotpService,
     private readonly recoveryCodeHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
   ) {}
 
   async execute(params: {
     userId: string;
-    sessionId: string;
+    /** Public handle of the session being stepped up. */
+    sessionHandle: string;
     password: string;
     mfaCode?: string;
     ipAddress: string;
@@ -500,7 +497,10 @@ export class StepUpUseCase {
     }
 
     await this.cacheStore.del(`stepup_pw_attempts:${user.id}`);
-    await this.sessionStore.recordStepUp(params.sessionId);
+    await this.sessions.stepUpByHandle(params.sessionHandle, [
+      { method: 'password' },
+      ...(params.mfaCode ? [usedRecoveryCode ? { method: 'recovery_code' as const } : { method: 'totp' as const }] : []),
+    ]);
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),

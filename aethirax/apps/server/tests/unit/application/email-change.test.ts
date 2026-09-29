@@ -104,20 +104,30 @@ describe('CompleteEmailChangeUseCase (Priority 10)', () => {
     const verificationRepo = createMockVerificationRepo();
     const auditRepo = createMockAuditRepo();
     const cacheStore = createMockCacheStore();
-    const revokeCalls: { userId: string }[] = [];
-    const sessionStore = createMockSessionStore({
-      revokeAll: async (userId) => { revokeCalls.push({ userId }); return 2; },
+    const sessionStore = createMockSessionStore();
+    const current = await sessionStore.issue({
+      user: { id: user.id, email: user.email, emailVerified: true },
+      sessionClass: 'standard', authEvents: [{ method: 'password' }], ipAddress: '127.0.0.1', userAgent: 'ua',
+    });
+    const other = await sessionStore.issue({
+      user: { id: user.id, email: user.email, emailVerified: true },
+      sessionClass: 'standard', authEvents: [{ method: 'password' }], ipAddress: '127.0.0.2', userAgent: 'ua',
     });
 
-    const useCase = new CompleteEmailChangeUseCase(userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore, { sessionTtlDays: 7 });
+    const useCase = new CompleteEmailChangeUseCase(userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore);
 
-    await useCase.execute({ userId: user.id, otp: '123456', ipAddress: '127.0.0.1', userAgent: 'ua' });
+    const rotated = await useCase.execute({ userId: user.id, currentSessionHandle: current.session.handle, otp: '123456', ipAddress: '127.0.0.1', userAgent: 'ua' });
 
     const updated = store.get(user.id)!;
     expect(updated.email).toBe('new@example.com');
     expect(updated.emailVerified).toBe(true);
     expect(updated.pendingEmail).toBeNull();
-    expect(revokeCalls).toEqual([{ userId: user.id }]);
+    // Every previous session ends (including the caller's); the caller gets a fresh one.
+    expect((await sessionStore.validate(current.secret)).valid).toBe(false);
+    expect((await sessionStore.validate(other.secret)).valid).toBe(false);
+    const fresh = await sessionStore.validate(rotated.sessionSecret);
+    expect(fresh.valid).toBe(true);
+    expect(fresh.valid && fresh.session.email).toBe('new@example.com');
   });
 
   test('throws if there is no pending email change', async () => {
@@ -125,11 +135,10 @@ describe('CompleteEmailChangeUseCase (Priority 10)', () => {
     const { userRepo } = buildUserStore(user);
     const useCase = new CompleteEmailChangeUseCase(
       userRepo, createMockVerificationRepo(), createMockAuditRepo(), createMockOtpHasher(), createMockCacheStore(), createMockSessionStore(),
-      { sessionTtlDays: 7 },
     );
 
     await expect(
-      useCase.execute({ userId: user.id, otp: '123456', ipAddress: '127.0.0.1', userAgent: 'ua' }),
+      useCase.execute({ userId: user.id, currentSessionHandle: 'ses_none', otp: '123456', ipAddress: '127.0.0.1', userAgent: 'ua' }),
     ).rejects.toThrow(/no email change/i);
   });
 });

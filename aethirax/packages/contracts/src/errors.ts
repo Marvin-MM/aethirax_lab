@@ -49,6 +49,10 @@ export const ERROR_CODES = [
   'LEGAL_ACCEPTANCE_REQUIRED',
   'LEGAL_DOCUMENT_NOT_CURRENT',
   'FEATURE_DISABLED',
+  // Phase 3+: interactions
+  'INTERACTION_NOT_FOUND',
+  'INTERACTION_STEP_INVALID',
+  'UNMET_AUTHENTICATION_REQUIREMENTS',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

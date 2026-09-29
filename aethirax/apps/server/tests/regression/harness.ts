@@ -17,7 +17,7 @@ import { validateEnv, type Env } from '../../src/infrastructure/config/env.js';
 import { initRedis, disconnectRedis } from '../../src/adapters/outbound/cache/redis-client.js';
 import { getPrismaClient, disconnectPrisma } from '../../src/adapters/outbound/persistence/prisma-client.js';
 import { createContainer, type Container } from '../../src/infrastructure/container.js';
-import { createHttpServer } from '../../src/server.js';
+import { createHttpServer, createInternalServer } from '../../src/server.js';
 import { createGrpcServer, shutdownGrpcServer } from '../../src/adapters/inbound/grpc/grpc-server.js';
 import { createGrpcHandlers } from '../../src/adapters/inbound/grpc/grpc-handlers.js';
 import { resolveKeyRing } from '../../src/shared/crypto/key-ring.js';
@@ -122,6 +122,9 @@ export interface Harness {
   origin: string;
   sms: SentSms[];
   grpcTarget: string;
+  /** Calls the private Interaction API as the hosted web app would (internal secret, forwarded cookies, trusted headers). */
+  internal(method: string, path: string, opts?: { jar?: CookieJar; body?: unknown; secret?: string | null; clientIp?: string; userAgent?: string }): Promise<HttpResponse>;
+  internalBaseUrl: string;
   /** Sends an HTTP request as a browser would (Origin, cookies, CSRF header on mutations). */
   http(method: string, path: string, opts?: { jar?: CookieJar; body?: unknown; headers?: Record<string, string>; csrf?: boolean; origin?: string | null }): Promise<HttpResponse>;
   /** Creates a jar with an anonymous CSRF token (GET /api/v1/auth/csrf). */
@@ -159,6 +162,9 @@ export async function startHarness(): Promise<Harness> {
   const app = createHttpServer(env, container);
   app.listen({ port: 0, hostname: '127.0.0.1' });
   const baseUrl = `http://127.0.0.1:${app.server!.port}`;
+  const internalApp = createInternalServer(env, container);
+  internalApp.listen({ port: 0, hostname: '127.0.0.1' });
+  const internalBaseUrl = `http://127.0.0.1:${internalApp.server!.port}`;
   const origin = env.CORS_ORIGINS.split(',')[0]!.trim();
 
   const serviceSecret = resolveKeyRing({
@@ -193,6 +199,30 @@ export async function startHarness(): Promise<Harness> {
     origin,
     sms,
     grpcTarget,
+    internalBaseUrl,
+
+    async internal(method, path, opts = {}) {
+      const headers: Record<string, string> = {
+        'x-aethirax-client-ip': opts.clientIp ?? '198.51.100.23',
+        'x-aethirax-user-agent': opts.userAgent ?? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      };
+      const secret = opts.secret === undefined ? env.INTERNAL_API_SECRET : opts.secret;
+      if (secret !== null) headers['authorization'] = `Bearer ${secret}`;
+      const cookie = opts.jar?.header();
+      if (cookie) headers['cookie'] = cookie;
+      let body: string | undefined;
+      if (opts.body !== undefined) {
+        headers['content-type'] = 'application/json';
+        body = JSON.stringify(opts.body);
+      }
+      const res = await fetch(`${internalBaseUrl}${path}`, { method, headers, ...(body !== undefined && { body }) });
+      const setCookies = res.headers.getSetCookie();
+      opts.jar?.absorb(setCookies);
+      const text = await res.text();
+      let parsed: unknown = text;
+      try { parsed = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+      return { status: res.status, headers: res.headers, body: parsed, setCookies };
+    },
 
     async http(method, path, opts = {}) {
       const headers: Record<string, string> = {
@@ -254,6 +284,11 @@ export async function startHarness(): Promise<Harness> {
       const confirm = await harness.http('POST', '/api/v1/auth/verify-email/confirm', { jar, body: { otp } });
       if (confirm.status !== 200) throw new Error(`verify failed: ${confirm.status} ${JSON.stringify(confirm.body)}`);
       const userId = (signup.body as { data: { user: { id: string } } }).data.user.id;
+      // Like a real signed-up user: the current legal documents are accepted.
+      const current = await container.legalService.current();
+      if (current.length > 0) {
+        await container.legalService.accept(userId, current.map((d) => d.id), { ipAddress: '127.0.0.1', userAgent: 'harness' });
+      }
       return { jar, email, userId };
     },
 
@@ -277,6 +312,7 @@ export async function startHarness(): Promise<Harness> {
       grpcClient.close();
       await shutdownGrpcServer(grpcServer, 2000);
       await app.stop();
+      await internalApp.stop();
       await disconnectRedis();
       await disconnectPrisma();
     },

@@ -1,0 +1,305 @@
+/**
+ * Hosted sign-in state machine (§7.4, §6.3, §6.5). The backend decides every
+ * transition; the web app renders the step it is told to render.
+ *
+ *   show_login ──password──▶ [email unverified?] show_verify_email
+ *                            [second factor needed?] show_mfa
+ *                            [material legal change?] show_terms
+ *                            [credential reset required?] show_password_change
+ *                            complete ──▶ SSO session + redirect
+ *
+ * Rules:
+ * - An account whose e-mail is unverified never completes sign-in (or an
+ *   OIDC authorization): it pauses at `show_verify_email` and receives a
+ *   6-digit code. Unauthenticated failures stay generic and never reveal
+ *   verification status (§6.3).
+ * - A second factor is required when the account has one, when AAL2 is
+ *   requested, or for staff administrator sign-in. If AAL2 is requested and
+ *   the account has no second factor → UNMET_AUTHENTICATION_REQUIREMENTS.
+ * - E-mail codes verify the address; they never count as a factor.
+ * - Hosted signup is enumeration-safe: an existing address gets a
+ *   notification e-mail and the browser sees the same verify step.
+ */
+import type { IAuditLogRepository, IPasswordHasher, IUserRepository, IAuditSubjectMapRepository, IBreachChecker, IRecoveryCodeRepository } from '../../../ports/outbound/index.js';
+import type { InteractionState } from '../domain/interaction.js';
+import { hasPrimaryFactor, hasSecondFactor } from '../domain/interaction.js';
+import type { InteractionService } from './interaction.service.js';
+import type { PasswordAuthenticator } from '../../credential/application/password-authenticator.js';
+import type { SecondFactorVerifier } from '../../credential/application/second-factor-verifier.js';
+import type { ISecondFactorInventory } from '../../credential/ports/second-factor-inventory.port.js';
+import type { LegalService } from '../../legal/application/legal.service.js';
+import type { SessionService } from '../../session/application/session.service.js';
+import type { SocialProviderRegistry } from '../../identity/application/social-provider-registry.js';
+import type { ISecurityNotifier } from '../../notification/ports/security-notifier.port.js';
+import { maskEmail } from '../../notification/domain/security-notification.js';
+import { ACR_AAL2 } from '../../credential/domain/assurance.js';
+import { acceptNewPassword } from '../../credential/domain/password-policy.js';
+import { contextWordsFromEmail } from '../../../domain/value-objects/password-blocklist.js';
+import { Email } from '../../../domain/value-objects/email.js';
+import type { SendEmailVerificationUseCase, ConfirmEmailVerificationUseCase } from '../../../application/use-cases/email-verification.use-cases.js';
+import { assertPasswordNotBreached } from '../../../application/shared/breach-check.js';
+import { AuthError, InvalidCredentialsError, OtpError } from '../../../shared/errors/index.js';
+import { AuditEventType } from '../../../shared/types/index.js';
+import type { InteractionStep, LegalDocumentSummary, SecondFactorMethod } from '@aethirax/contracts';
+import type { RotatedSession } from '../../session/application/rotated-session.js';
+
+export interface RequestContext {
+  ipAddress: string;
+  userAgent: string;
+  /** Secret of the SSO session this browser already has, if any (rotated on completion). */
+  currentSessionSecret: string | null;
+}
+
+export type FlowOutcome =
+  | { kind: 'step'; step: InteractionStep }
+  | { kind: 'complete'; step: InteractionStep; session: RotatedSession };
+
+/** Completes a finished interaction (standalone sign-in, or an OIDC authorization in Phase 4). */
+export type CompletionHandler = (state: InteractionState, session: RotatedSession & { userId: string }) => Promise<string>;
+
+export class SignInFlow {
+  private completion: CompletionHandler;
+
+  constructor(
+    private readonly deps: {
+      interactions: InteractionService;
+      users: IUserRepository;
+      passwordAuth: PasswordAuthenticator;
+      passwordHasher: IPasswordHasher;
+      breachChecker: IBreachChecker;
+      secondFactors: SecondFactorVerifier;
+      inventory: ISecondFactorInventory;
+      recoveryCodes: IRecoveryCodeRepository;
+      legal: LegalService;
+      sessions: SessionService;
+      socialProviders: SocialProviderRegistry;
+      notifier: ISecurityNotifier;
+      audit: IAuditLogRepository;
+      auditSubjects: IAuditSubjectMapRepository;
+      sendEmailCode: SendEmailVerificationUseCase;
+      confirmEmailCode: ConfirmEmailVerificationUseCase;
+      publicOrigin: string;
+      signupEnabled: () => Promise<boolean>;
+    },
+  ) {
+    this.completion = async (state) => this.standaloneTarget(state);
+  }
+
+  /** Phase 4 installs the OIDC authorization completion here. */
+  setCompletionHandler(handler: CompletionHandler): void {
+    this.completion = handler;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Transitions
+  // ---------------------------------------------------------------------------
+
+  async passwordLogin(state: InteractionState, input: { email: string; password: string; rememberMe: boolean }, ctx: RequestContext): Promise<FlowOutcome> {
+    const user = await this.deps.passwordAuth.authenticate({ email: input.email, password: input.password, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    if (state.subject && state.subject.userId !== user.id) {
+      // A different account than the one this interaction was bound to (e.g. a re-authentication).
+      throw new InvalidCredentialsError();
+    }
+    state.subject = { userId: user.id, email: user.email };
+    state.factors = [...state.factors.filter((f) => f.method !== 'password'), { method: 'password' }];
+    state.rememberMe = input.rememberMe;
+    return this.advance(state, ctx);
+  }
+
+  async signup(
+    state: InteractionState,
+    input: { email: string; password: string; firstName: string; lastName: string; acceptedDocumentIds: string[]; rememberMe: boolean },
+    ctx: RequestContext,
+  ): Promise<FlowOutcome> {
+    if (!(await this.deps.signupEnabled())) throw new AuthError('Sign-up is temporarily unavailable.', 'FEATURE_DISABLED', 503);
+    const email = Email.create(input.email);
+    const accepted = await this.deps.legal.assertSignupAcceptance(input.acceptedDocumentIds);
+    const decision = acceptNewPassword(input.password, false);
+    await assertPasswordNotBreached({
+      breachChecker: this.deps.breachChecker,
+      auditRepo: this.deps.audit,
+      password: decision.password.rawValue,
+      userId: null,
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      contextWords: [...contextWordsFromEmail(email.value), input.firstName, input.lastName],
+    });
+
+    const existing = await this.deps.users.findByEmail(email.value);
+    if (existing) {
+      // Enumeration-safe: tell the real owner, show the browser the same step.
+      await this.deps.notifier.notify({
+        type: 'signup_attempt_existing_account',
+        userId: existing.id,
+        recipients: [existing.email],
+        occurredAt: new Date(),
+        eventId: crypto.randomUUID(),
+        details: { ipAddress: ctx.ipAddress },
+      });
+      state.subject = null;
+      state.factors = [];
+      state.emailCodeSent = true;
+      await this.deps.interactions.save(state);
+      return { kind: 'step', step: { type: 'show_verify_email', masked_email: maskEmail(email.value) } };
+    }
+
+    const userId = crypto.randomUUID();
+    const user = await this.deps.users.create({
+      id: userId,
+      email: email.value,
+      passwordHash: await this.deps.passwordHasher.hash(decision.password.rawValue),
+      firstName: input.firstName.trim(),
+      lastName: input.lastName.trim(),
+    });
+    await this.deps.legal.accept(user.id, accepted, ctx);
+    await this.deps.auditSubjects.upsert(user.id, user.email, ctx.ipAddress).catch(() => undefined);
+    void this.deps.audit.create({ id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.SIGNUP, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { channel: 'hosted' } });
+
+    state.subject = { userId: user.id, email: user.email };
+    state.factors = [{ method: 'password' }];
+    state.rememberMe = input.rememberMe;
+    return this.advance(state, ctx);
+  }
+
+  async resendEmailCode(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+    if (state.subject) {
+      await this.deps.sendEmailCode.execute({ userId: state.subject.userId, email: state.subject.email, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    }
+    return this.advance(state, ctx);
+  }
+
+  async verifyEmail(state: InteractionState, code: string, ctx: RequestContext): Promise<FlowOutcome> {
+    if (!state.subject || !hasPrimaryFactor(state.factors)) {
+      // Generic: the same failure a wrong code produces.
+      throw new OtpError('Invalid verification code.', 'OTP_INVALID');
+    }
+    await this.deps.confirmEmailCode.execute({ userId: state.subject.userId, otp: code, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    return this.advance(state, ctx);
+  }
+
+  async secondFactor(state: InteractionState, input: { method: 'totp' | 'recovery_code'; code: string }, ctx: RequestContext): Promise<FlowOutcome> {
+    if (!state.subject || !hasPrimaryFactor(state.factors)) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
+    const verified = await this.deps.secondFactors.verify(state.subject.userId, input.code, 'signin', input.method);
+    if (!verified) throw new OtpError('Invalid authentication code.', 'OTP_INVALID');
+    state.factors.push({ method: verified });
+    if (verified === 'recovery_code') {
+      const eventId = crypto.randomUUID();
+      void this.deps.audit.create({ id: eventId, userId: state.subject.userId, eventType: AuditEventType.RECOVERY_CODE_USED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, severity: 'warning' });
+      await this.deps.notifier.notify({ type: 'recovery_code_used', userId: state.subject.userId, recipients: [state.subject.email], occurredAt: new Date(), eventId, details: { ipAddress: ctx.ipAddress } });
+    }
+    return this.advance(state, ctx);
+  }
+
+  async acceptTerms(state: InteractionState, documentIds: string[], ctx: RequestContext): Promise<FlowOutcome> {
+    if (!state.subject || !hasPrimaryFactor(state.factors)) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
+    await this.deps.legal.accept(state.subject.userId, documentIds, ctx);
+    return this.advance(state, ctx);
+  }
+
+  /** Re-evaluates the interaction and either returns the next step or completes it. */
+  async advance(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+    const step = await this.nextStep(state, ctx);
+    if (step) {
+      await this.deps.interactions.save(state);
+      return { kind: 'step', step };
+    }
+    return this.complete(state, ctx);
+  }
+
+  /** The step the user must perform next, or null when the interaction can complete. */
+  async nextStep(state: InteractionState, ctx: RequestContext): Promise<InteractionStep | null> {
+    if (!state.subject || !hasPrimaryFactor(state.factors)) return this.loginStep(state);
+
+    const user = await this.deps.users.findById(state.subject.userId);
+    if (!user || !user.isActive) throw new InvalidCredentialsError();
+
+    if (!user.emailVerified) {
+      if (!state.emailCodeSent) {
+        await this.deps.sendEmailCode.execute({ userId: user.id, email: user.email, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+        state.emailCodeSent = true;
+      }
+      return { type: 'show_verify_email', masked_email: maskEmail(user.email) };
+    }
+
+    const methods = await this.secondFactorMethods(user.id);
+    const aal2Requested = state.requirements.acr === ACR_AAL2 || state.purpose === 'admin_sign_in';
+    const secondFactorNeeded = methods.length > 0 || aal2Requested;
+    const uvPasskey = state.factors.some((f) => f.method === 'passkey' && f.userVerified);
+    if (secondFactorNeeded && !hasSecondFactor(state.factors) && !uvPasskey) {
+      if (methods.length === 0) {
+        throw new AuthError('This account has no second factor, which this sign-in requires.', 'UNMET_AUTHENTICATION_REQUIREMENTS', 403);
+      }
+      return { type: 'show_mfa', methods };
+    }
+
+    if (state.purpose === 'admin_sign_in' && !user.isStaffAdmin) throw new InvalidCredentialsError();
+
+    const legal = await this.deps.legal.required(user.id);
+    if (legal.length > 0) return { type: 'show_terms', documents: legal.map(toLegalSummary) };
+
+    if (user.credentialResetRequired) return { type: 'show_password_change', reason: 'credential_reset_required' };
+    return null;
+  }
+
+  private async complete(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+    const subject = state.subject!;
+    const user = await this.deps.users.findById(subject.userId);
+    if (!user) throw new InvalidCredentialsError();
+    const issued = await this.deps.sessions.issue({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      sessionClass: state.purpose === 'admin_sign_in' ? 'admin' : state.rememberMe ? 'remembered' : 'standard',
+      authEvents: state.factors,
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      replaceSecret: ctx.currentSessionSecret,
+    });
+    const authn = issued.session.authentication;
+    void this.deps.audit.create({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      eventType: AuditEventType.LOGIN_SUCCESS,
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      metadata: { channel: 'hosted', acr: authn.acr, amr: authn.amr, sessionHandle: issued.session.handle, sessionClass: issued.session.sessionClass },
+    });
+    const session = { sessionSecret: issued.secret, sessionHandle: issued.session.handle, sessionClass: issued.session.sessionClass };
+    const location = await this.completion(state, { ...session, userId: user.id });
+    await this.deps.interactions.finish(state.id);
+    return { kind: 'complete', step: { type: 'redirect', location }, session };
+  }
+
+  private async loginStep(state: InteractionState): Promise<InteractionStep> {
+    return {
+      type: 'show_login',
+      login_hint: typeof state.authorization?.['login_hint'] === 'string' ? (state.authorization['login_hint'] as string) : null,
+      methods: { password: true, passkey: false, social: await this.deps.socialProviders.listEnabled() },
+      signup_allowed: state.purpose === 'sign_in' || state.purpose === 'authorize' ? await this.deps.signupEnabled() : false,
+      turnstile_required: false,
+    };
+  }
+
+  private async secondFactorMethods(userId: string): Promise<SecondFactorMethod[]> {
+    const counts = await this.deps.inventory.count(userId);
+    const methods: SecondFactorMethod[] = [];
+    if (counts.passkeys > 0) methods.push('passkey');
+    if (counts.totp > 0) methods.push('totp');
+    if (methods.length > 0 && (await this.deps.recoveryCodes.countRemaining(userId)) > 0) methods.push('recovery_code');
+    return methods;
+  }
+
+  /** Standalone sign-in: back to a same-origin path (open redirects are impossible). */
+  private standaloneTarget(state: InteractionState): string {
+    const fallback = `${this.deps.publicOrigin}/account`;
+    if (!state.returnTo) return fallback;
+    try {
+      const target = new URL(state.returnTo, this.deps.publicOrigin);
+      return target.origin === this.deps.publicOrigin ? target.toString() : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+function toLegalSummary(doc: { id: string; type: 'terms_of_service' | 'privacy_policy'; version: string; contentUrl: string; isMaterialChange: boolean }): LegalDocumentSummary {
+  return { id: doc.id, type: doc.type, version: doc.version, content_url: doc.contentUrl, is_material_change: doc.isMaterialChange };
+}

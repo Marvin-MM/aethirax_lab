@@ -1,0 +1,195 @@
+/**
+ * Private Interaction API (§17.3): `/internal/interaction/v1/*` on a
+ * SEPARATE listener (INTERNAL_API_PORT) that is never routed publicly.
+ *
+ * Caller: the hosted web app only.
+ * - Authentication: `Authorization: Bearer <INTERNAL_API_SECRET>` (rotatable
+ *   key ring, constant-time comparison). mTLS may additionally be enforced
+ *   at the network layer.
+ * - The web app forwards the user's cookies, and the real client IP and
+ *   User-Agent in `X-Aethirax-Client-IP` / `X-Aethirax-User-Agent`. Those
+ *   headers are honoured ONLY after the internal secret authenticated the
+ *   caller as the web app identity.
+ * - Responses may carry `Set-Cookie` (session, CSRF, interaction binding)
+ *   which the web app relays to the browser unchanged; both apps are served
+ *   on the same origin, so `__Host-` cookies apply.
+ * - Every form POST carries the interaction CSRF token; the backend
+ *   verifies it (the web app only renders it).
+ */
+import Elysia from 'elysia';
+import type { ZodType } from 'zod';
+import {
+  acceptTermsSchema,
+  csrfOnlySchema,
+  mfaSchema,
+  passwordLoginSchema,
+  signupSchema,
+  startInteractionSchema,
+  verifyCodeSchema,
+  type InteractionResponse,
+  type InteractionStep,
+} from '@aethirax/contracts';
+import { activeVerificationKeys, type KeyLike } from '../../../../shared/crypto/key-ring.js';
+import { constantTimeEquals } from '../../../../shared/crypto/hash.js';
+import { UnauthorizedError, ValidationError } from '../../../../shared/errors/index.js';
+import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
+import { parseCookieHeader } from '../../../../shared/http/cookies.js';
+import { createErrorHandlerPlugin, createRequestIdPlugin } from '../../../../adapters/inbound/http/middleware/error-handler.js';
+import type { SessionCookies } from '../../../session/adapters/http/session-cookies.js';
+import type { ValidateSessionCookieUseCase } from '../../../../application/use-cases/validate-session-cookie.use-case.js';
+import type { InteractionService } from '../../application/interaction.service.js';
+import type { FlowOutcome, RequestContext, SignInFlow } from '../../application/sign-in-flow.js';
+import type { InteractionState } from '../../domain/interaction.js';
+
+export const TRUSTED_CLIENT_IP_HEADER = 'x-aethirax-client-ip';
+export const TRUSTED_USER_AGENT_HEADER = 'x-aethirax-user-agent';
+
+export interface InteractionApiDeps {
+  internalSecret: KeyLike;
+  webAppIdentity: string;
+  interactions: InteractionService;
+  signIn: SignInFlow;
+  cookies: SessionCookies;
+  validateCookie: ValidateSessionCookieUseCase;
+  interactionTtlSeconds: number;
+}
+
+type Ctx = { request: Request; set: { headers: Record<string, unknown>; status?: number | string }; body: unknown; params: Record<string, string> };
+
+function cookieValue(ctx: Ctx, name: string): string | null {
+  return parseCookieHeader(ctx.request.headers.get('cookie'))[name] || null;
+}
+
+function parse<T>(schema: ZodType<T>, body: unknown): T {
+  const result = schema.safeParse(body ?? {});
+  if (!result.success) throw new ValidationError('Invalid request', result.error.issues.map((i) => i.message));
+  return result.data;
+}
+
+export function createInteractionApi(deps: InteractionApiDeps) {
+  const { cookies, interactions, signIn } = deps;
+
+  function authenticate(request: Request): void {
+    const header = request.headers.get('authorization') ?? '';
+    const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const ok = presented.length > 0 && activeVerificationKeys(deps.internalSecret).some((key) => constantTimeEquals(presented, key.secret));
+    if (!ok) throw new UnauthorizedError('Internal API authentication failed.');
+  }
+
+  async function context(ctx: Ctx): Promise<RequestContext> {
+    const ip = ctx.request.headers.get(TRUSTED_CLIENT_IP_HEADER)?.trim() ?? '';
+    const userAgent = ctx.request.headers.get(TRUSTED_USER_AGENT_HEADER) ?? '';
+    const raw = cookieValue(ctx, cookies.sessionCookieName);
+    let currentSessionSecret: string | null = null;
+    if (raw) {
+      const validated = await deps.validateCookie.execute(raw).catch(() => null);
+      if (validated?.valid && validated.secret) currentSessionSecret = validated.secret;
+    }
+    return { ipAddress: ip || 'unknown', userAgent: userAgent.slice(0, 512), currentSessionSecret };
+  }
+
+  function bindingSecret(ctx: Ctx): string | null {
+    return cookieValue(ctx, cookies.interactionCookieName);
+  }
+
+  function setBindingCookie(ctx: Ctx, secret: string, maxAge: number): void {
+    appendSetCookie(ctx.set, cookies.hostedCookie(cookies.interactionCookieName, secret, { httpOnly: true, maxAge }));
+  }
+
+  async function respond(ctx: Ctx, state: InteractionState, outcome: FlowOutcome): Promise<InteractionResponse> {
+    if (outcome.kind === 'complete') {
+      await cookies.issue(ctx.set, outcome.session, { legacy: false });
+      setBindingCookie(ctx, '', 0);
+    }
+    return view(state, outcome.step);
+  }
+
+  function view(state: InteractionState, step: InteractionStep): InteractionResponse {
+    return { interaction_id: state.id, step, csrf_token: interactions.csrfToken(state), client: null };
+  }
+
+  async function withInteraction(ctx: Ctx, schema: ZodType<{ csrf_token: string }> | null, run: (state: InteractionState, rc: RequestContext) => Promise<FlowOutcome>): Promise<InteractionResponse> {
+    const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+    if (schema) interactions.assertCsrf(state, parse(schema, ctx.body).csrf_token);
+    const rc = await context(ctx);
+    return respond(ctx, state, await run(state, rc));
+  }
+
+  return new Elysia({ name: 'interaction-api' })
+    .use(createRequestIdPlugin())
+    .use(createErrorHandlerPlugin())
+    .onBeforeHandle(({ request }) => {
+      authenticate(request);
+    })
+    .group('/internal/interaction/v1', (app) => app
+      .post('/interactions', async (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(startInteractionSchema, ctx.body);
+        const { state, bindingSecret: secret } = await interactions.start({
+          purpose: input.purpose,
+          clientId: input.client_id ?? null,
+          returnTo: input.return_to ?? null,
+        });
+        setBindingCookie(ctx, secret, deps.interactionTtlSeconds);
+        const rc = await context(ctx);
+        return respond(ctx, state, await signIn.advance(state, rc));
+      })
+      .get('/interactions/:id', async (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        const rc = await context(ctx);
+        const step = await signIn.nextStep(state, rc);
+        await interactions.save(state);
+        return view(state, step ?? { type: 'redirect', location: '' });
+      })
+      .post('/interactions/:id/login/password', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(passwordLoginSchema, ctx.body);
+        return withInteraction(ctx, passwordLoginSchema, (state, rc) =>
+          signIn.passwordLogin(state, { email: input.email, password: input.password, rememberMe: input.remember_me }, rc));
+      })
+      .post('/interactions/:id/signup', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(signupSchema, ctx.body);
+        return withInteraction(ctx, signupSchema, (state, rc) => signIn.signup(state, {
+          email: input.email,
+          password: input.password,
+          firstName: input.first_name,
+          lastName: input.last_name,
+          acceptedDocumentIds: input.accepted_document_ids,
+          rememberMe: input.remember_me,
+        }, rc));
+      })
+      .post('/interactions/:id/verify-email', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(verifyCodeSchema, ctx.body);
+        return withInteraction(ctx, verifyCodeSchema, (state, rc) => signIn.verifyEmail(state, input.code, rc));
+      })
+      .post('/interactions/:id/verify-email/resend', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.resendEmailCode(state, rc));
+      })
+      .post('/interactions/:id/mfa', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(mfaSchema, ctx.body);
+        return withInteraction(ctx, mfaSchema, (state, rc) => signIn.secondFactor(state, { method: input.method, code: input.code }, rc));
+      })
+      .post('/interactions/:id/terms', (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(acceptTermsSchema, ctx.body);
+        return withInteraction(ctx, acceptTermsSchema, (state, rc) => signIn.acceptTerms(state, input.document_ids, rc));
+      })
+      .delete('/interactions/:id', async (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        interactions.assertCsrf(state, parse(csrfOnlySchema, ctx.body).csrf_token);
+        await interactions.finish(state.id);
+        setBindingCookie(ctx, '', 0);
+        return { success: true };
+      }),
+    )
+    .all('*', ({ set }) => {
+      set.status = 404;
+      return { success: false, error: { code: 'NOT_FOUND', message: 'Route not found' } };
+    });
+}

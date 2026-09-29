@@ -25,8 +25,6 @@ const CONFIG = {
   loginRateWindowMs: 900000,
   ipAccountRateMax: 5,
   ipAccountRateWindowMs: 900000,
-  sessionTtlDays: 7,
-  rememberMeTtlDays: 30,
 };
 
 const VALID_INPUT = {
@@ -95,8 +93,9 @@ describe('LoginUseCase', () => {
     const result = await useCase.execute(VALID_INPUT);
 
     if (result.mfaRequired) throw new Error('expected a session, not an MFA challenge');
-    expect(result.sessionId).toBeString();
-    expect(result.sessionId.length).toBeGreaterThanOrEqual(40);
+    expect(result.sessionSecret).toBeString();
+    expect(result.sessionSecret.length).toBeGreaterThanOrEqual(40);
+    expect(result.sessionHandle.startsWith('ses_')).toBe(true);
     expect(result.user.email).toBe('user@example.com');
   });
 
@@ -149,6 +148,6 @@ describe('LoginUseCase', () => {
 
     // Verify session is accessible
     if (result.mfaRequired) throw new Error('expected a session, not an MFA challenge');
-    expect(result.sessionId).toBeDefined();
+    expect(result.sessionSecret).toBeDefined();
   });
 });

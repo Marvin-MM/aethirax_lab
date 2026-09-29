@@ -3,7 +3,6 @@
  * The application layer ONLY imports from this file, never from adapters directly.
  */
 import type { User, OAuthAccount, EmailVerification, PhoneVerification, AuditLog } from '../../domain/entities/index.js';
-import type { Session, SessionData } from '../../domain/entities/session.js';
 import type { OAuthProvider, AuditEventType } from '../../shared/types/index.js';
 
 // ---------------------------------------------------------------------------
@@ -230,33 +229,7 @@ export interface IAuditSubjectMapRepository {
   findByUserId(userId: string): Promise<AuditSubjectMapEntry | null>;
 }
 
-// ---------------------------------------------------------------------------
-// Session Store (Redis-backed)
-// ---------------------------------------------------------------------------
-export interface ISessionStore {
-  create(session: Session, ttlSeconds: number): Promise<void>;
-  findById(sessionId: string): Promise<Session | null>;
-  refresh(sessionId: string, newTtlSeconds: number): Promise<void>;
-  revoke(sessionId: string, userId: string): Promise<void>;
-  revokeAll(userId: string): Promise<number>; // Returns count of revoked sessions
-  listByUserId(userId: string): Promise<SessionData[]>;
-  addToUserSessionSet(userId: string, sessionId: string, ttlSeconds: number): Promise<void>;
-
-  // --- Priority 5: cheap revoke-all via session version (Redis-only hot path) ---
-  /** Returns null if no version has been seeded into Redis yet for this user (cold start). */
-  getUserSessionVersion(userId: string): Promise<number | null>;
-  /** SET NX semantics — seeds the Redis counter from the DB's durable copy without clobbering a concurrent writer. */
-  seedUserSessionVersion(userId: string, version: number): Promise<void>;
-  /** Atomically increments the Redis counter and returns the new value. Callers also persist the durable DB copy. */
-  incrementUserSessionVersion(userId: string): Promise<number>;
-
-  /** Issues a new session and atomically retires the old one — used after login, OAuth login, and sensitive account changes. */
-  rotate(oldSessionId: string | null, newSession: Session, ttlSeconds: number): Promise<void>;
-  /** Marks step-up freshness on an existing session without rotating its ID. */
-  recordStepUp(sessionId: string): Promise<void>;
-  /** Flips emailVerified=true on every live session of the user — sessions snapshot the flag at creation, so mid-session verification must patch them. */
-  markEmailVerified(userId: string): Promise<void>;
-}
+// Sessions: see contexts/session (ISsoSessionStore, SessionService).
 
 // ---------------------------------------------------------------------------
 // Password Hasher
@@ -476,6 +449,10 @@ export interface PreAuthTokenData {
    * must be completed from the same browser; a leaked token alone is useless.
    */
   bindingHash?: string;
+  /** The primary factor already verified (drives acr/amr); absent means password. */
+  primary?: { method: 'password' } | { method: 'federated'; provider: string };
+  /** Session class requested at sign-in ("keep me signed in"). */
+  rememberMe?: boolean;
 }
 
 export interface IPreAuthTokenStore {

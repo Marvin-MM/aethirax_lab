@@ -4,7 +4,7 @@
  * No IoC framework — just plain TypeScript factories.
  */
 import type { Env } from './config/env.js';
-import type { ISessionStore, IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender } from '../ports/outbound/index.js';
+import type { IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender } from '../ports/outbound/index.js';
 import { getPrismaClient } from '../adapters/outbound/persistence/prisma-client.js';
 import { PrismaUserRepository } from '../adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaOAuthAccountRepository } from '../adapters/outbound/persistence/prisma-oauth-account.repository.js';
@@ -18,9 +18,14 @@ import { PrismaRecoveryCodeRepository } from '../adapters/outbound/persistence/p
 import { PrismaRbacRepository } from '../adapters/outbound/persistence/prisma-rbac.repository.js';
 import { RbacService } from '../application/services/rbac.service.js';
 import { AccountStateService } from '../application/services/account-state.service.js';
-import { RedisSessionStore } from '../adapters/outbound/cache/redis-session.store.js';
-import { CircuitBreakerSessionStore, createBreakerExec, withBreaker } from '../adapters/outbound/cache/circuit-breaker-session.store.js';
-import { VersionRecoveringSessionStore } from '../adapters/outbound/cache/version-recovering-session.store.js';
+import { createBreakerExec, withBreaker } from '../adapters/outbound/cache/redis-breaker.js';
+import { REDIS_KEY_PREFIX } from '../adapters/outbound/cache/redis-client.js';
+import { RedisSsoSessionStore } from '../contexts/session/adapters/persistence/redis-sso-session.store.js';
+import { SessionService } from '../contexts/session/application/session.service.js';
+import { UaParserDeviceParser } from '../contexts/session/adapters/device-parser.js';
+import { MaxmindGeoIp, noGeoIp } from '../contexts/session/adapters/geoip.js';
+import { SessionCookies } from '../contexts/session/adapters/http/session-cookies.js';
+import type { SessionClassPolicy } from '../contexts/session/domain/session-class.js';
 import {
   RedisRateLimiter,
   RedisLoginAttemptTracker,
@@ -41,7 +46,7 @@ import { SocialProviderRegistry } from '../contexts/identity/application/social-
 import { OAUTH_PROVIDERS } from '../shared/types/index.js';
 import { SignupUseCase } from '../application/use-cases/signup.use-case.js';
 import { LoginUseCase } from '../application/use-cases/login.use-case.js';
-import { LogoutUseCase, LogoutAllUseCase, RevokeSessionUseCase, ListSessionsUseCase, RefreshSessionUseCase } from '../application/use-cases/session.use-cases.js';
+import { LogoutUseCase, LogoutAllUseCase, RevokeSessionUseCase, ListSessionsUseCase } from '../application/use-cases/session.use-cases.js';
 import { SendEmailVerificationUseCase, ConfirmEmailVerificationUseCase } from '../application/use-cases/email-verification.use-cases.js';
 import { RequestPasswordResetUseCase, ConfirmPasswordResetUseCase, ChangePasswordUseCase } from '../application/use-cases/password.use-cases.js';
 import { OAuthAuthorizeUseCase, OAuthCallbackUseCase } from '../application/use-cases/oauth.use-cases.js';
@@ -57,7 +62,7 @@ import {
   StepUpUseCase,
 } from '../application/use-cases/mfa.use-cases.js';
 import { isRedisUnavailable, getCircuitBreakerStates, createRedisCircuitBreaker } from './circuit-breaker/index.js';
-import { resolveKeyRing } from '../shared/crypto/key-ring.js';
+import { resolveKeyRing, type KeyLike } from '../shared/crypto/key-ring.js';
 import { OutboxSecurityNotifier } from '../contexts/notification/adapters/outbox-security-notifier.js';
 import type { ISecurityNotifier } from '../contexts/notification/ports/security-notifier.port.js';
 import { RecoveryEmailService } from '../contexts/identity/application/recovery-email.use-cases.js';
@@ -67,6 +72,11 @@ import { PrismaStaffAdminRepository } from '../contexts/identity/adapters/persis
 import { LegalService } from '../contexts/legal/application/legal.service.js';
 import { PrismaLegalRepository } from '../contexts/legal/adapters/persistence/prisma-legal.repository.js';
 import type { ISecondFactorInventory } from '../contexts/credential/ports/second-factor-inventory.port.js';
+import { PasswordAuthenticator } from '../contexts/credential/application/password-authenticator.js';
+import { SecondFactorVerifier } from '../contexts/credential/application/second-factor-verifier.js';
+import { InteractionService } from '../contexts/oidc/application/interaction.service.js';
+import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
+import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
 import type Redis from 'ioredis';
 
 export interface Container {
@@ -77,7 +87,6 @@ export interface Container {
   logoutAllUseCase: LogoutAllUseCase;
   revokeSessionUseCase: RevokeSessionUseCase;
   listSessionsUseCase: ListSessionsUseCase;
-  refreshSessionUseCase: RefreshSessionUseCase;
   sendEmailVerificationUseCase: SendEmailVerificationUseCase;
   confirmEmailVerificationUseCase: ConfirmEmailVerificationUseCase;
   requestPasswordResetUseCase: RequestPasswordResetUseCase;
@@ -110,8 +119,19 @@ export interface Container {
   socialProviders: SocialProviderRegistry;
   secondFactorInventory: ISecondFactorInventory;
   staffAdminRepo: PrismaStaffAdminRepository;
+  // Phase 3: hosted sign-in
+  interactionService: InteractionService;
+  signInFlow: SignInFlow;
+  passwordAuthenticator: PasswordAuthenticator;
+  secondFactorVerifier: SecondFactorVerifier;
+  internalApiKeyRing: KeyLike;
+  // Sessions
+  sessionService: SessionService;
+  sessionCookies: SessionCookies;
+  sessionClassPolicy: SessionClassPolicy;
+  cookieKeyRing: KeyLike;
+  csrfKeyRing: KeyLike;
   // Infra
-  sessionStore: ISessionStore;
   rateLimiter: IRateLimiter;
   auditSubjectMapRepo: IAuditSubjectMapRepository;
   auditRepo: IAuditLogRepository;
@@ -151,12 +171,23 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     resetTimeoutMs: env.CB_RESET_TIMEOUT_MS,
     callTimeoutMs: env.CB_CALL_TIMEOUT_MS,
   }));
-  // Redis-only session store, failing closed through the circuit breaker.
-  // The version-recovering decorator re-seeds a lost revoke-all counter from
-  // its durable DB copy (read only on a Redis miss).
-  const sessionStore: ISessionStore = new VersionRecoveringSessionStore(
-    new CircuitBreakerSessionStore(new RedisSessionStore(redis), redisExec),
-    async (userId) => (await userRepo.findById(userId))?.sessionVersion ?? null,
+  // SSO sessions (§7): Redis-only, failing closed through the breaker. The
+  // revoke-all counter is re-seeded from its durable DB copy only on a miss.
+  const sessionClassPolicy: SessionClassPolicy = {
+    standard: { idleSeconds: env.SESSION_STANDARD_IDLE_SECONDS, absoluteSeconds: env.SESSION_STANDARD_ABSOLUTE_SECONDS },
+    remembered: { idleSeconds: env.SESSION_REMEMBERED_IDLE_SECONDS, absoluteSeconds: env.SESSION_REMEMBERED_ABSOLUTE_SECONDS },
+    admin: { idleSeconds: env.SESSION_ADMIN_IDLE_SECONDS, absoluteSeconds: env.SESSION_ADMIN_ABSOLUTE_SECONDS },
+  };
+  const sessionService = new SessionService(
+    withBreaker(new RedisSsoSessionStore(redis, REDIS_KEY_PREFIX), redisExec),
+    sessionClassPolicy,
+    {
+      loadDurableVersion: async (userId) => (await userRepo.findById(userId))?.sessionVersion ?? null,
+      saveDurableVersion: async (userId, version) => { await userRepo.update(userId, { sessionVersion: version }); },
+      device: new UaParserDeviceParser(),
+      geo: env.GEOIP_DB_PATH ? await MaxmindGeoIp.open(env.GEOIP_DB_PATH) : noGeoIp,
+      migrateLegacyRecords: env.SESSION_LEGACY_RECORD_MIGRATION,
+    },
   );
   // Priority 8: auth endpoints (login/signup/password-reset/OTP) never fail
   // open. When Redis looks unavailable, checks route to a stricter
@@ -169,10 +200,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const rbacService = new RbacService(new PrismaRbacRepository(prisma), undefined, {
     onAccountStateChanged: async (userId, { revokeSessions }) => {
       await accountStateService.invalidate(userId);
-      if (revokeSessions) {
-        await sessionStore.incrementUserSessionVersion(userId);
-        await sessionStore.revokeAll(userId);
-      }
+      if (revokeSessions) await sessionService.revokeAll(userId, 'account_state_change');
     },
   });
   const loginTracker = withBreaker(new RedisLoginAttemptTracker(redis), redisExec);
@@ -191,6 +219,24 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     ringJson: env.COOKIE_KEY_RING,
     currentSecret: env.COOKIE_SECRET,
     previousSecret: env.COOKIE_SECRET_PREVIOUS,
+  });
+  const csrfKeyRing = resolveKeyRing({
+    ringJson: env.CSRF_KEY_RING,
+    currentSecret: env.CSRF_SIGNING_KEY,
+    previousSecret: env.CSRF_SIGNING_KEY_PREVIOUS,
+  });
+  const sessionCookies = new SessionCookies({
+    publicOrigin: env.PUBLIC_ORIGIN,
+    classPolicy: sessionClassPolicy,
+    cookieKeyRing,
+    csrfKeyRing,
+    legacy: {
+      enabled: env.LEGACY_DIRECT_AUTH_API_ENABLED,
+      name: env.COOKIE_NAME,
+      domain: env.COOKIE_DOMAIN,
+      sameSite: env.COOKIE_SAMESITE,
+      secure: env.NODE_ENV !== 'development',
+    },
   });
   const otpHmacKeyRing = resolveKeyRing({
     ringJson: env.OTP_HMAC_KEY_RING,
@@ -267,7 +313,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
 
   // --- Use Cases ---
   const signupUseCase = new SignupUseCase(
-    userRepo, passwordHasher, otpHasher, sessionStore,
+    userRepo, passwordHasher, otpHasher, sessionService,
     verificationRepo, emailSender, auditRepo, rateLimiter, auditSubjectMapRepo, breachChecker,
     {
       signupRateMax: rateLimitConfig.signupRateMax,
@@ -276,30 +322,25 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       signupEmailRateWindowMs: rateLimitConfig.signupEmailRateWindowMs,
       signupIpEmailRateMax: rateLimitConfig.signupIpEmailRateMax,
       signupIpEmailRateWindowMs: rateLimitConfig.signupIpEmailRateWindowMs,
-      sessionTtlDays: env.SESSION_TTL_DAYS,
-      rememberMeTtlDays: env.SESSION_REMEMBER_TTL_DAYS,
     },
     rbacService,
   );
 
   const loginUseCase = new LoginUseCase(
-    userRepo, passwordHasher, sessionStore, auditRepo, loginTracker, rateLimiter, preAuthTokenStore,
+    userRepo, passwordHasher, sessionService, auditRepo, loginTracker, rateLimiter, preAuthTokenStore,
     {
       loginRateMax: rateLimitConfig.loginRateMax,
       loginRateWindowMs: rateLimitConfig.loginRateWindowMs,
       ipAccountRateMax: env.RATE_LIMIT_LOGIN_IP_ACCOUNT_MAX,
       ipAccountRateWindowMs: env.RATE_LIMIT_LOGIN_IP_ACCOUNT_WINDOW_MS,
-      sessionTtlDays: env.SESSION_TTL_DAYS,
-      rememberMeTtlDays: env.SESSION_REMEMBER_TTL_DAYS,
     },
     rbacService,
   );
 
-  const logoutUseCase = new LogoutUseCase(sessionStore, auditRepo);
-  const logoutAllUseCase = new LogoutAllUseCase(sessionStore, auditRepo, userRepo);
-  const revokeSessionUseCase = new RevokeSessionUseCase(sessionStore, auditRepo);
-  const listSessionsUseCase = new ListSessionsUseCase(sessionStore);
-  const refreshSessionUseCase = new RefreshSessionUseCase(sessionStore);
+  const logoutUseCase = new LogoutUseCase(sessionService, auditRepo);
+  const logoutAllUseCase = new LogoutAllUseCase(sessionService, auditRepo);
+  const revokeSessionUseCase = new RevokeSessionUseCase(sessionService, auditRepo);
+  const listSessionsUseCase = new ListSessionsUseCase(sessionService);
 
   const sendEmailVerificationUseCase = new SendEmailVerificationUseCase(
     userRepo, verificationRepo, emailSender, auditRepo, rateLimiter, otpHasher,
@@ -307,7 +348,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const confirmEmailVerificationUseCase = new ConfirmEmailVerificationUseCase(
-    verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore,
+    verificationRepo, auditRepo, otpHasher, cacheStore, sessionService,
   );
 
   const requestPasswordResetUseCase = new RequestPasswordResetUseCase(
@@ -316,19 +357,17 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const confirmPasswordResetUseCase = new ConfirmPasswordResetUseCase(
-    userRepo, verificationRepo, sessionStore, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker,
+    userRepo, verificationRepo, sessionService, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker,
   );
 
   const changePasswordUseCase = new ChangePasswordUseCase(
-    userRepo, passwordHasher, sessionStore, auditRepo, breachChecker,
-    { sessionTtlDays: env.SESSION_TTL_DAYS },
+    userRepo, passwordHasher, sessionService, auditRepo, breachChecker,
   );
 
   const oauthAuthorizeUseCase = new OAuthAuthorizeUseCase(cacheStore, oauthProviderFactory);
 
   const oauthCallbackUseCase = new OAuthCallbackUseCase(
-    userRepo, oauthAccountRepo, sessionStore, auditRepo, cacheStore, oauthProviderFactory,
-    { sessionTtlDays: env.SESSION_TTL_DAYS },
+    userRepo, oauthAccountRepo, sessionService, auditRepo, cacheStore, oauthProviderFactory,
     preAuthTokenStore, rbacService,
   );
 
@@ -348,16 +387,10 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher,
   );
   const completeEmailChangeUseCase = new CompleteEmailChangeUseCase(
-    userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore,
-    { sessionTtlDays: env.SESSION_TTL_DAYS },
+    userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionService,
   );
-  const validateSessionUseCase = new ValidateSessionUseCase(sessionStore, userRepo);
-  const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(
-    sessionStore,
-    cookieKeyRing,
-    env.SESSION_TTL_DAYS * 24 * 60 * 60,
-    undefined,
-  );
+  const validateSessionUseCase = new ValidateSessionUseCase(sessionService, accountStateService);
+  const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionService, cookieKeyRing);
 
   const setupTotpUseCase = new SetupTotpUseCase(
     userRepo, mfaFactorRepo, totpService, auditRepo, totpEncryptionKeyRing,
@@ -369,12 +402,11 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo);
   const verifyMfaChallengeUseCase = new VerifyMfaChallengeUseCase(
     userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, preAuthTokenStore,
-    cacheStore, sessionStore, auditRepo, totpEncryptionKeyRing,
-    { sessionTtlDays: env.SESSION_TTL_DAYS, rememberMeTtlDays: env.SESSION_REMEMBER_TTL_DAYS },
+    cacheStore, sessionService, auditRepo, totpEncryptionKeyRing,
   );
   const stepUpUseCase = new StepUpUseCase(
     userRepo, passwordHasher, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher,
-    cacheStore, sessionStore, auditRepo, totpEncryptionKeyRing,
+    cacheStore, sessionService, auditRepo, totpEncryptionKeyRing,
   );
 
   // --- Phase 2: identity & legal ---
@@ -384,6 +416,45 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
   const legalService = new LegalService(new PrismaLegalRepository(prisma), auditRepo);
   const staffAdminRepo = new PrismaStaffAdminRepository(prisma);
+
+  // --- Phase 3: hosted sign-in (interactions) ---
+  const passwordAuthenticator = new PasswordAuthenticator(userRepo, passwordHasher, auditRepo, loginTracker, rateLimiter, {
+    loginRateMax: rateLimitConfig.loginRateMax,
+    loginRateWindowMs: rateLimitConfig.loginRateWindowMs,
+    ipAccountRateMax: env.RATE_LIMIT_LOGIN_IP_ACCOUNT_MAX,
+    ipAccountRateWindowMs: env.RATE_LIMIT_LOGIN_IP_ACCOUNT_WINDOW_MS,
+  });
+  const secondFactorVerifier = new SecondFactorVerifier(mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, totpEncryptionKeyRing);
+  const interactionService = new InteractionService(
+    withBreaker(new RedisInteractionStore(redis), redisExec),
+    csrfKeyRing,
+    env.INTERACTION_TTL_SECONDS,
+  );
+  const signInFlow = new SignInFlow({
+    interactions: interactionService,
+    users: userRepo,
+    passwordAuth: passwordAuthenticator,
+    passwordHasher,
+    breachChecker,
+    secondFactors: secondFactorVerifier,
+    inventory: secondFactorInventory,
+    recoveryCodes: recoveryCodeRepo,
+    legal: legalService,
+    sessions: sessionService,
+    socialProviders,
+    notifier: securityNotifier,
+    audit: auditRepo,
+    auditSubjects: auditSubjectMapRepo,
+    sendEmailCode: sendEmailVerificationUseCase,
+    confirmEmailCode: confirmEmailVerificationUseCase,
+    publicOrigin: env.PUBLIC_ORIGIN,
+    signupEnabled: async () => true,
+  });
+  const internalApiKeyRing = resolveKeyRing({
+    ringJson: env.INTERNAL_API_KEY_RING,
+    currentSecret: env.INTERNAL_API_SECRET,
+    previousSecret: env.INTERNAL_API_SECRET_PREVIOUS,
+  });
 
   const healthCheckUseCase = new HealthCheckUseCase(
     async () => {
@@ -400,15 +471,16 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
 
   return {
     signupUseCase, loginUseCase, logoutUseCase, logoutAllUseCase,
-    revokeSessionUseCase, listSessionsUseCase, refreshSessionUseCase,
+    revokeSessionUseCase, listSessionsUseCase,
     sendEmailVerificationUseCase, confirmEmailVerificationUseCase,
     requestPasswordResetUseCase, confirmPasswordResetUseCase, changePasswordUseCase,
     oauthAuthorizeUseCase, oauthCallbackUseCase,
     sendPhoneVerificationUseCase, confirmPhoneVerificationUseCase,
     getProfileUseCase, updateProfileUseCase, updatePhoneUseCase, requestEmailChangeUseCase, completeEmailChangeUseCase, rbacService, accountStateService,
-    validateSessionUseCase, validateSessionCookieUseCase, healthCheckUseCase, sessionStore, rateLimiter, auditRepo, auditSubjectMapRepo, emailOutboxRepo,
+    validateSessionUseCase, validateSessionCookieUseCase, healthCheckUseCase, sessionService, sessionCookies, sessionClassPolicy, cookieKeyRing, csrfKeyRing, rateLimiter, auditRepo, auditSubjectMapRepo, emailOutboxRepo,
     setupTotpUseCase, activateTotpUseCase, disableMfaUseCase, regenerateRecoveryCodesUseCase,
     verifyMfaChallengeUseCase, stepUpUseCase,
     recoveryEmailService, legalService, securityNotifier, socialProviders, secondFactorInventory, staffAdminRepo,
+    interactionService, signInFlow, passwordAuthenticator, secondFactorVerifier, internalApiKeyRing,
   };
 }

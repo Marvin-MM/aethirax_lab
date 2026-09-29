@@ -1,13 +1,8 @@
 /**
  * Integration tests: full auth flow.
  *
- * Requires Docker services (see docker-compose.yml):
- *   docker compose up -d postgres redis
- *
- * These tests run against the REAL database and Redis.
- * They use a dedicated test schema to avoid contaminating dev data.
- *
- * Run with: bun test tests/integration
+ * Runs against the REAL test database and Redis (see tests/setup/test-env.ts;
+ * `bun run test:integration` prepares both).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import Redis from 'ioredis';
@@ -18,7 +13,11 @@ import { getPrismaClient, disconnectPrisma } from '../../src/adapters/outbound/p
 import { PrismaUserRepository } from '../../src/adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaAuditLogRepository } from '../../src/adapters/outbound/persistence/prisma-audit-log.repository.js';
 import { PrismaAuditSubjectMapRepository } from '../../src/adapters/outbound/persistence/prisma-audit-subject-map.repository.js';
-import { RedisSessionStore } from '../../src/adapters/outbound/cache/redis-session.store.js';
+import { RedisSsoSessionStore } from '../../src/contexts/session/adapters/persistence/redis-sso-session.store.js';
+import { SessionService, hashSessionSecret } from '../../src/contexts/session/application/session.service.js';
+import { DEFAULT_SESSION_CLASS_POLICY } from '../../src/contexts/session/domain/session-class.js';
+import { UaParserDeviceParser } from '../../src/contexts/session/adapters/device-parser.js';
+import { noGeoIp } from '../../src/contexts/session/adapters/geoip.js';
 import { RedisRateLimiter, RedisLoginAttemptTracker } from '../../src/adapters/outbound/cache/redis-cache.js';
 import { Argon2PasswordHasher } from '../../src/adapters/outbound/security/argon2.hashers.js';
 import { HmacOtpHasher } from '../../src/adapters/outbound/security/hmac-otp.hasher.js';
@@ -33,7 +32,9 @@ let redis: Redis;
 let signupUseCase: SignupUseCase;
 let loginUseCase: LoginUseCase;
 let logoutUseCase: LogoutUseCase;
-let createdSessionId: string;
+let createdSessionSecret: string;
+let createdSessionHandle: string;
+let ssoStore: RedisSsoSessionStore;
 let createdUserId: string;
 
 beforeAll(async () => {
@@ -46,7 +47,14 @@ beforeAll(async () => {
   const auditSubjectMapRepo = new PrismaAuditSubjectMapRepository(prisma);
   // Use mock verification repo so tests don't need SMTP
   const verificationRepo = createMockVerificationRepo() as ReturnType<typeof createMockVerificationRepo>;
-  const sessionStore = new RedisSessionStore(redis);
+  // This client has no key prefix, so the store's Lua-derived keys use none either.
+  ssoStore = new RedisSsoSessionStore(redis, '');
+  const sessionStore = new SessionService(ssoStore, DEFAULT_SESSION_CLASS_POLICY, {
+    loadDurableVersion: async (userId) => (await userRepo.findById(userId))?.sessionVersion ?? null,
+    device: new UaParserDeviceParser(),
+    geo: noGeoIp,
+    migrateLegacyRecords: true,
+  });
   const rateLimiter = new RedisRateLimiter(redis);
   const loginTracker = new RedisLoginAttemptTracker(redis);
 
@@ -65,15 +73,13 @@ beforeAll(async () => {
       signupEmailRateWindowMs: 3600000,
       signupIpEmailRateMax: 100,
       signupIpEmailRateWindowMs: 3600000,
-      sessionTtlDays: 7,
-      rememberMeTtlDays: 30,
     },
     createMockRbacService(),
   );
 
   loginUseCase = new LoginUseCase(
     userRepo, passwordHasher, sessionStore, auditRepo, loginTracker, rateLimiter, createMockPreAuthTokenStore(),
-    { loginRateMax: 100, loginRateWindowMs: 900000, ipAccountRateMax: 100, ipAccountRateWindowMs: 900000, sessionTtlDays: 7, rememberMeTtlDays: 30 },
+    { loginRateMax: 100, loginRateWindowMs: 900000, ipAccountRateMax: 100, ipAccountRateWindowMs: 900000 },
     createMockRbacService(),
   );
 
@@ -81,11 +87,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // Clean up test user if created
+  // Clean up the test user (audit rows are append-only and stay by design).
   if (createdUserId) {
     try {
       const prisma = getPrismaClient();
-      await prisma.auditLog.deleteMany({ where: { user_id: createdUserId } });
       await prisma.emailVerification.deleteMany({ where: { user_id: createdUserId } });
       await prisma.phoneVerification.deleteMany({ where: { user_id: createdUserId } });
       await prisma.user.delete({ where: { id: createdUserId } });
@@ -110,10 +115,14 @@ describe('Auth flow integration', () => {
       ipAddress: '127.0.0.1',
     });
 
-    expect(result.sessionId).toBeString();
+    expect(result.sessionSecret).toBeString();
     expect(result.user.email).toBe(TEST_EMAIL);
-    createdSessionId = result.sessionId;
+    createdSessionSecret = result.sessionSecret;
+    createdSessionHandle = result.sessionHandle;
     createdUserId = result.user.id;
+    // Stored under the SHA-256 of the secret, never the secret itself.
+    expect(await ssoStore.getBySecretHash(hashSessionSecret(result.sessionSecret))).not.toBeNull();
+    expect(await redis.exists(`sess:${result.sessionSecret}`)).toBe(0);
   });
 
   it('rejects duplicate signup with the same email', async () => {
@@ -140,10 +149,11 @@ describe('Auth flow integration', () => {
     });
 
     if (result.mfaRequired) throw new Error('expected a session, not an MFA challenge');
-    expect(result.sessionId).toBeString();
+    expect(result.sessionSecret).toBeString();
     expect(result.user.email).toBe(TEST_EMAIL);
     // Update the session to use for the logout test
-    createdSessionId = result.sessionId;
+    createdSessionSecret = result.sessionSecret;
+    createdSessionHandle = result.sessionHandle;
   });
 
   it('rejects login with wrong password', async () => {
@@ -161,17 +171,16 @@ describe('Auth flow integration', () => {
   it('logs out and invalidates the session in Redis', async () => {
     await expect(
       logoutUseCase.execute({
-        sessionId: createdSessionId,
+        sessionHandle: createdSessionHandle,
         userId: createdUserId,
         ipAddress: '127.0.0.1',
         userAgent: 'integration-test',
       }),
     ).resolves.toBeUndefined();
 
-    // Verify session is gone from Redis
-    const sessionStore = new RedisSessionStore(redis);
-    const session = await sessionStore.findById(createdSessionId);
-    expect(session).toBeNull();
+    // Verify the session is gone from Redis (both the record and the handle index).
+    expect(await ssoStore.getBySecretHash(hashSessionSecret(createdSessionSecret))).toBeNull();
+    expect(await ssoStore.getByHandle(createdSessionHandle)).toBeNull();
   });
 
   it('progressive backoff (Priority 8): repeated failures escalate but eventually allow login again', async () => {

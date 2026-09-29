@@ -5,10 +5,15 @@ import { AuthError } from '../../../src/shared/errors/index.js';
 const auth: AuthContext = {
   userId: 'user-1',
   email: 'pending@example.com',
-  sessionId: 'session-1',
   emailVerified: false,
+  sessionHandle: 'ses_1',
+  sessionClass: 'standard',
   aal: 1,
+  acr: 'urn:aethirax:acr:aal1',
+  amr: ['pwd'],
+  authTime: new Date(),
   lastStepUpAt: null,
+  sessionSecret: 'x'.repeat(43),
 };
 
 describe('requireVerifiedEmail', () => {

@@ -1,0 +1,53 @@
+/**
+ * Interactions (§7.4): an in-progress sign-in or authorization that needs
+ * the user to do something (log in, verify e-mail, complete MFA, step up,
+ * accept terms, link an account…).
+ *
+ * - Stored in Redis under a random id with a 15-minute TTL.
+ * - Bound to ONE browser by the `__Host-aethirax_interaction` cookie: the
+ *   record keeps only SHA-256(cookie value). An interaction id presented
+ *   without the matching cookie is rejected (prevents interaction injection).
+ * - The backend decides every state transition; the web app only renders
+ *   the step it is told to render.
+ */
+import type { Acr, AuthenticationEvent } from '../../credential/domain/assurance.js';
+
+export type InteractionPurpose = 'sign_in' | 'authorize' | 'admin_sign_in' | 'logout';
+
+/** Requirements the completed sign-in must satisfy (from acr_values / max_age / prompt). */
+export interface InteractionRequirements {
+  acr: Acr | null;
+  maxAgeSeconds: number | null;
+  forceLogin: boolean;
+}
+
+export interface InteractionState {
+  id: string;
+  bindingHash: string;
+  purpose: InteractionPurpose;
+  createdAt: string;
+  expiresAt: string;
+  clientId: string | null;
+  /** Validated post-completion target for standalone (non-OIDC) sign-in. */
+  returnTo: string | null;
+  /** Validated OIDC authorization request (Phase 4); resumed on completion. */
+  authorization: Record<string, unknown> | null;
+  requirements: InteractionRequirements;
+  rememberMe: boolean;
+  /** Set once a primary factor identified the user. */
+  subject: { userId: string; email: string } | null;
+  /** Factors satisfied during this interaction (drive acr/amr). */
+  factors: AuthenticationEvent[];
+  /** Existing SSO session being reused/stepped up, if any (public handle). */
+  sessionHandle: string | null;
+  /** A verification code was already sent during this interaction. */
+  emailCodeSent: boolean;
+}
+
+export function hasSecondFactor(factors: readonly AuthenticationEvent[]): boolean {
+  return factors.some((f) => f.method === 'totp' || f.method === 'recovery_code' || f.method === 'passkey');
+}
+
+export function hasPrimaryFactor(factors: readonly AuthenticationEvent[]): boolean {
+  return factors.some((f) => f.method === 'password' || f.method === 'federated' || (f.method === 'passkey' && f.userVerified));
+}

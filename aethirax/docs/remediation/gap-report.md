@@ -104,8 +104,8 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Redis down → session validation fails closed; no JWT fallback; `/health/ready` unhealthy | present | one shared breaker for every Redis adapter (`circuit-breaker-session.store.ts` `withBreaker`, wired in `container.ts`); fails closed with 503 |
 | Safe mappers (`toPublicUser`), no Prisma `$use`, no secrets in responses | partial | `application/mappers/public-user.mapper.ts`; **`GET /sessions` returns raw session IDs** |
 | Append-only audit (trigger), no row modification, subject map pseudonymisation, no cascade users→audit | partial | UPDATE/DELETE/TRUNCATE triggers; `audit_logs.user_id` FK dropped (migration `…p1_baseline_hardening`); `pseudonymize()` wired in Phase 6 (deletion) |
-| Session rotation after login / OAuth / sensitive changes | partial | new session on login/OAuth; rotation on MFA changes and prior-session revocation delivered with the Phase 3 session store |
-| Idle + absolute lifetimes | partial | enforced; configurable per session class in Phase 3 (fixes remember-me collapse) |
+| Session rotation after login / OAuth / sensitive changes | present | `SessionService.issue(replaceSecret)` (login, MFA completion, social, hosted sign-in) and `rotateAfterSensitiveChange` (password, e-mail) |
+| Idle + absolute lifetimes | present | per session class, atomic sliding refresh capped by the absolute expiry |
 | Revoke-all via Redis `user_session_version`; DB copy recovery-only; sorted-set index with pruning | present | `version-recovering-session.store.ts` re-seeds from the DB copy only on a Redis miss; RBAC deactivation/role change bumps the Redis counter; account state cached (`account-state.service.ts`) so Postgres stays off the hot path |
 | NIST password policy, HIBP k-anonymity, local blocklist fallback, `password_upgrade_required` | present | NFKC at every verify site (`Password.fromRaw`); `domain/value-objects/password-blocklist.ts` always checked and the outage fallback (`application/shared/breach-check.ts`) |
 | OTP: 6-digit, randomInt, HMAC+kid, constant-time, supersede, attempt counter, one-time, row lock | present | `shared/crypto/otp-generator.ts`, `hmac-otp.hasher.ts`, `prisma-verification.repository.ts` |
@@ -123,8 +123,8 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Requirement | Status | Where |
 |---|---|---|
 | Max 128 after NFKC; 8-char minimum only while TOTP/passkey active; removing the last factor forces a 15-char password | present | `contexts/credential/domain/password-policy.ts`; `users.password_requires_second_factor`; enforced in TOTP disable (`mfa.use-cases.ts`); passkey removal joins in Phase 5 |
-| `AuthenticationContext` (`auth_time`, `amr`, `acr`, `last_step_up_at`); AAL1/AAL2 only; email/SMS OTP never a factor; RFC 8176 AMR + `fed` (+ documented `rc`) | partial | `contexts/credential/domain/{assurance,authentication-context}.ts` (full AAL matrix tested); recorded on sessions by the Phase 3 session store |
-| Unverified login → `verify_email_required` interaction; generic unauthenticated errors | partial | enforced by the Interaction API login step (Phase 3) and authorization (Phase 4); legacy direct login unchanged (D12) |
+| `AuthenticationContext` (`auth_time`, `amr`, `acr`, `last_step_up_at`); AAL1/AAL2 only; email/SMS OTP never a factor; RFC 8176 AMR + `fed` (+ documented `rc`) | present | `contexts/credential/domain/{assurance,authentication-context}.ts`; recorded on every session and step-up; legacy numeric `aal` derived from `acr` |
+| Unverified login → `verify_email_required` interaction; generic unauthenticated errors | present | hosted sign-in pauses at `show_verify_email` (`sign-in-flow.ts`); OIDC authorization reuses it (Phase 4); legacy direct login unchanged (D12) |
 | Recovery email (`user_recovery_emails`), step-up + verification, primary notified | present | `contexts/identity/application/recovery-email.use-cases.ts`; pending until verified; frozen during Path B via `ISensitiveChangeGuard` (Phase 6) |
 | `legal_documents`, `terms_acceptances` (append-only, retained); acceptance at signup; material change interrupts authorization | partial | `contexts/legal/*` (rules, publish, accept, required; append-only trigger); signup/authorization steps wired in Phases 3–4 |
 | Social provider registry with kill-switch hook; Apple-ready port | present | `contexts/identity/application/social-provider-registry.ts` |
@@ -132,13 +132,18 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Security notification foundation (§10.5 set completed in Phase 6) | partial | `contexts/notification/*` (outbox-backed, idempotent, no secrets/action links) |
 
 ### 2.3 Phase 3: sessions and SSO (§7)
-| Requirement | Status |
-|---|---|
-| Cookie carries a 256-bit secret; Redis key = hash(secret); separate public handle, never authenticating | missing |
-| Session classes standard/remembered/admin with config-driven lifetimes | missing |
-| `__Host-aethirax_session` / `_csrf` / `_interaction`, SameSite=Lax (D11); legacy cookie accepted and re-issued | missing |
-| Interactions in Redis (15 min), bound to the interaction cookie | missing |
-| Session records: device info, coarse geo, masked IP, acr/amr/auth_time | partial (UA + IP only) |
+| Requirement | Status | Where |
+|---|---|---|
+| Cookie carries a 256-bit secret; Redis key = SHA-256(secret); separate public handle that never authenticates | present | `contexts/session/application/session.service.ts`, `adapters/persistence/redis-sso-session.store.ts` |
+| Session classes standard/remembered/admin with config-driven lifetimes; idle capped by absolute | present | `domain/session-class.ts`, `SESSION_*_SECONDS`, atomic Lua touch |
+| `__Host-aethirax_session` / `_csrf` / `_interaction`, SameSite=Lax (D11); legacy cookie accepted and hosted cookie re-issued | present | `adapters/http/session-cookies.ts`, `session.middleware.ts` |
+| Interactions in Redis (15 min), bound to the interaction cookie (injection rejected) | present | `contexts/oidc/{domain/interaction.ts,application/interaction.service.ts}` |
+| Private Interaction API on a separate listener; internal secret; trusted IP/UA headers only from the web app | present | `contexts/oidc/adapters/http/interaction-api.ts`, `INTERNAL_API_*` |
+| Hosted sign-in state machine (password, verify e-mail, MFA, terms, credential-reset gate); enumeration-safe hosted signup | present | `contexts/oidc/application/sign-in-flow.ts` |
+| Session records: device info, coarse geo (optional GeoIP), masked IP in output, acr/amr/auth_time/last_step_up_at | present | `domain/device.ts`, `adapters/device-parser.ts`, `adapters/geoip.ts` |
+| Session rotation after login (prior session revoked) and after sensitive changes (class + evidence carried) | present | `SessionService.issue(replaceSecret)`, `rotateAfterSensitiveChange` |
+| Pre-remediation session records migrated on use (transition window, flag-gated) | present | `SessionService.migrateLegacyRecord`, `SESSION_LEGACY_RECORD_MIGRATION` |
+| Cross-site top-level GET to `/oauth/authorize` carries the session cookie | partial | cookie attributes proven (Lax, no Domain); authorize-endpoint test in Phase 4 |
 
 ### 2.4 Phase 4: OIDC provider (§8)
 All missing: library gate/ADR, discovery, JWKS, authorize, token, userinfo, revoke, introspect, end_session, client registry tables, codes, ES256 tokens, refresh families with reuse detection and grace window, signing-key lifecycle, step-up via `acr_values`/`max_age`, back-channel logout token, native-client rules.
@@ -174,8 +179,8 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 
 | # | Severity | Risk | Contradicts | Resolution |
 |---|---|---|---|---|
-| R1 | Critical | `GET /api/v1/auth/sessions` returns every session's raw session ID (the bearer secret usable with `ValidateSession`/cookie forging) and full IP | §5 (no token material in responses), §7.1 | Phase 3: public handles only; masked IPs |
-| R2 | High | Cookie value encodes the Redis key; no handle/secret separation | §7.1 | Phase 3 |
+| R1 | Critical | `GET /api/v1/auth/sessions` returns every session's raw session ID (the bearer secret usable with `ValidateSession`/cookie forging) and full IP | §5 (no token material in responses), §7.1 | **Fixed in Phase 3**: public handles only; masked IPs |
+| R2 | High | Cookie value encodes the Redis key; no handle/secret separation | §7.1 | **Fixed in Phase 3** |
 | R3 | High | gRPC callers absent from the scope map can call every method, including enumeration-prone lookups | §5, §13.2 | **Fixed in Phase 1** (default-deny, validated scope config) |
 | R4 | High | Login/step-up/change/email-change verify the raw (non-NFKC) password; compatibility-form passwords can't log in | §5, §6.1 | **Fixed in Phase 1** |
 | R5 | High | Legacy `POST /api/v1/auth/signup` returns 409 for existing emails (account enumeration) | §5, §6.3 vs D12 | Legacy contract kept (D12; deprecated, rate-limited per IP/email/IP+email). The hosted signup (Interaction API, Phase 3+) is enumeration-safe: it always proceeds to `show_verify_email` and e-mails the existing owner instead |
@@ -183,7 +188,7 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 | R7 | High | Redis `allkeys-lru` in compose could evict sessions and security counters | §5 fail-closed intent | **Fixed in Step W** (`noeviction` + AOF); production requirement in `docs/operations.md` |
 | R8 | High | `audit_logs.user_id` FK to `users` makes hard delete impossible; `pseudonymize()` never called | §5, §10.4 | FK **removed in Phase 1**; pseudonymisation in Phase 6 (deletion) |
 | R9 | Medium | RBAC catalogue holds product permissions (`payment.*`, `financial.*`) returned by `ValidateSessionCookie` | D7 | Frozen as legacy for D12 compatibility; deprecated; never in OIDC tokens; staff admin via `is_staff_admin` |
-| R10 | Medium | Remember-me collapses to 7 d idle; absolute lifetime hard-coded | §5, §7.2 | Phase 3 (session classes) |
+| R10 | Medium | Remember-me collapses to 7 d idle; absolute lifetime hard-coded | §5, §7.2 | **Fixed in Phase 3** (session classes) |
 | R11 | Medium | GitHub OAuth without PKCE; Google nonce conditional | §5 | **Fixed in Phase 1** |
 | R12 | Medium | Outbox: encrypted OTP retained on permanent failure; no lease-ownership check; unescaped templates | §5, §12.1 | **Fixed in Phase 1** |
 | R13 | Medium | Non-session Redis stores bypass the breaker (500 instead of degrade); in-memory limiter unbounded | §5 | **Fixed in Phase 1** |
@@ -203,7 +208,7 @@ The user confirmed that no production users exist. The migration history was the
 | W | `20260929000000_baseline` | none (fresh databases) |
 | 1 | `20260929010000_p1_baseline_hardening`: drop `audit_logs.user_id` FK; `email_outbox.lease_id` | none |
 | 2 | `20260929020000_p2_identity_legal`: users lifecycle columns (`status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`, `password_requires_second_factor`, `password_changed_at`); `user_recovery_emails`, `legal_documents`, `terms_acceptances` (append-only); `audit_logs.event_type` converted in place to VARCHAR | none |
-| 3 | none (Redis-only session model) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
+| 3 | none (Redis-only session model; keys `sess:{sha256}`, `sess_h:{handle}`) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
 | 4 | OAuth client registry, grants, refresh tokens, signing keys | none |
 | 5 | `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` | none |
 | 6 | `account_recovery_requests`, `security_reports`, `security_report_codes`, `email_change_history` | none |
@@ -221,5 +226,6 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 3 | Session v2 (secret/handle split, classes, `__Host-` Lax cookies, device/geo, rotation, legacy record migration), interactions bound to the browser, private Interaction API with the hosted sign-in state machine, shared PasswordAuthenticator/SecondFactorVerifier, legacy API deprecation headers + usage metering + `LEGACY_DIRECT_AUTH_API_ENABLED`. Legacy contract notes: `GET /sessions` now returns public handles and masked IPs; legacy session cookies are browser-session cookies unless "remember me" |
 | 2026-09-29 | 2 | Identity/credential model: assurance (acr/amr) domain, second-factor-aware password policy, recovery e-mail, legal documents, provider registry, staff-admin flag, security-notification foundation. Migration drift check added (`bun run db:check-drift`) |
 | 2026-09-29 | 1 | Baseline gaps closed (see §2.1). Intentional legacy contract changes: `BatchGetUsers` rejects >100 ids (`INVALID_ARGUMENT`); the legacy MFA step now requires the browser-binding cookie set by `/login`; with mTLS enabled, gRPC scopes are default-deny (configure `GRPC_METHOD_SCOPES_JSON`); all Redis keys are prefixed `aethirax:` |

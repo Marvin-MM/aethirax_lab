@@ -14,13 +14,11 @@
 import type {
   IUserRepository,
   IOAuthAccountRepository,
-  ISessionStore,
   IAuditLogRepository,
   ICacheStore,
   IOAuthProvider,
   IPreAuthTokenStore,
 } from '../../ports/outbound/index.js';
-import { Session } from '../../domain/entities/session.js';
 import {
   AuthError,
   NotFoundError,
@@ -28,8 +26,8 @@ import {
 } from '../../shared/errors/index.js';
 import { AuditEventType, type OAuthProvider } from '../../shared/types/index.js';
 import { OAUTH_STATE_KEY_PREFIX } from '../../shared/constants.js';
-import { resolveSessionVersion } from '../shared/session-version.js';
 import { bestEffort } from '../shared/best-effort.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
 import type { RbacService } from '../services/rbac.service.js';
 import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../shared/constants.js';
 
@@ -47,10 +45,10 @@ interface OAuthStateData {
 }
 
 type OAuthCallbackResult = (
-  | { sessionId: string; sessionExpiresAt: Date; isNewUser: boolean; linked: false; stepUp: false }
-  | { sessionId: null; sessionExpiresAt: null; isNewUser: boolean; linked: false; stepUp: false; mfaRequired: true; preAuthToken: string }
-  | { sessionId: null; sessionExpiresAt: null; isNewUser: false; linked: true; stepUp: false }
-  | { sessionId: null; sessionExpiresAt: null; isNewUser: false; linked: false; stepUp: true }
+  | { sessionSecret: string; sessionHandle: string; isNewUser: boolean; linked: false; stepUp: false }
+  | { sessionSecret: null; sessionHandle: null; isNewUser: boolean; linked: false; stepUp: false; mfaRequired: true; preAuthToken: string }
+  | { sessionSecret: null; sessionHandle: null; isNewUser: false; linked: true; stepUp: false }
+  | { sessionSecret: null; sessionHandle: null; isNewUser: false; linked: false; stepUp: true }
 ) & { returnTo?: string };
 
 // ---------------------------------------------------------------------------
@@ -106,13 +104,10 @@ export class OAuthCallbackUseCase {
   constructor(
     private readonly userRepo: IUserRepository,
     private readonly oauthAccountRepo: IOAuthAccountRepository,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly cacheStore: ICacheStore,
     private readonly providerFactory: (provider: OAuthProvider) => IOAuthProvider,
-    private readonly config: {
-      sessionTtlDays: number;
-    },
     private readonly preAuthTokenStore?: IPreAuthTokenStore,
     private readonly rbac?: RbacService,
   ) {}
@@ -124,7 +119,10 @@ export class OAuthCallbackUseCase {
     userAgent: string;
     ipAddress: string;
     currentUserId?: string;
-    currentSessionId?: string;
+    /** Public handle of the caller's current session (link/step-up flows). */
+    currentSessionHandle?: string;
+    /** Secret of the caller's current session, rotated out on a new sign-in. */
+    currentSessionSecret?: string | null;
   }): Promise<OAuthCallbackResult> {
     // 1. Validate state (CSRF protection) — one-time use, deleted immediately.
     const stateKey = `${OAUTH_STATE_KEY_PREFIX}:${params.state}`;
@@ -154,10 +152,10 @@ export class OAuthCallbackUseCase {
     const profile = tokens.verifiedIdTokenProfile ?? (await oauthProvider.getUserProfile(tokens.accessToken));
 
     if (stateData.stepUpUserId || stateData.flowType === 'step_up') {
-      if (!stateData.stepUpUserId || params.currentUserId !== stateData.stepUpUserId || !params.currentSessionId) {
+      if (!stateData.stepUpUserId || params.currentUserId !== stateData.stepUpUserId || !params.currentSessionHandle) {
         throw new AuthError('OAuth step-up flow must be completed by the initiating authenticated user.', 'OAUTH_STATE_INVALID', 400);
       }
-      const result = await this.completeStepUp(stateData.stepUpUserId, params.currentSessionId, params, profile);
+      const result = await this.completeStepUp(stateData.stepUpUserId, params.currentSessionHandle, params, profile);
       return { ...result, ...(stateData.redirectMetadata?.['returnTo'] && { returnTo: stateData.redirectMetadata['returnTo'] }) };
     }
 
@@ -183,7 +181,7 @@ export class OAuthCallbackUseCase {
   // account, require explicit authenticated linking. Never merge by email.
   // -------------------------------------------------------------------------
   private async completeLogin(
-    params: { provider: OAuthProvider; userAgent: string; ipAddress: string },
+    params: { provider: OAuthProvider; userAgent: string; ipAddress: string; currentSessionSecret?: string | null },
     profile: Awaited<ReturnType<IOAuthProvider['getUserProfile']>>,
   ): Promise<OAuthCallbackResult> {
     const existingLink = await this.oauthAccountRepo.findByProvider(params.provider, profile.providerUserId);
@@ -263,10 +261,11 @@ export class OAuthCallbackUseCase {
         userId: user.id,
         email: user.email,
         requestId: crypto.randomUUID(),
+        primary: { method: 'federated', provider: params.provider },
       }, PRE_AUTH_TOKEN_TTL_SECONDS);
       return {
-        sessionId: null,
-        sessionExpiresAt: null,
+        sessionSecret: null,
+        sessionHandle: null,
         isNewUser,
         linked: false,
         stepUp: false,
@@ -275,21 +274,14 @@ export class OAuthCallbackUseCase {
       };
     }
 
-    const ttlSeconds = this.config.sessionTtlDays * 24 * 60 * 60;
-    const sessionVersion = await resolveSessionVersion(this.sessionStore, user.id, user.sessionVersion);
-    const session = Session.create({
-      userId: user.id,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      userAgent: params.userAgent,
+    const { secret, session } = await this.sessions.issue({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      sessionClass: 'standard',
+      authEvents: [{ method: 'federated', provider: params.provider }],
       ipAddress: params.ipAddress,
-      ttlSeconds,
-      sessionVersion,
-      lastStepUpAt: new Date(),
+      userAgent: params.userAgent,
+      replaceSecret: params.currentSessionSecret ?? null,
     });
-
-    await this.sessionStore.create(session, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(user.id, session.sessionId, ttlSeconds);
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -301,8 +293,8 @@ export class OAuthCallbackUseCase {
     });
 
     return {
-      sessionId: session.sessionId,
-      sessionExpiresAt: session.expiresAt,
+      sessionSecret: secret,
+      sessionHandle: session.handle,
       isNewUser,
       linked: false,
       stepUp: false,
@@ -333,7 +325,7 @@ export class OAuthCallbackUseCase {
 
     if (existingLink) {
       // Already linked to this same account — idempotent no-op.
-      return { sessionId: null, sessionExpiresAt: null, isNewUser: false, linked: true, stepUp: false };
+      return { sessionSecret: null, sessionHandle: null, isNewUser: false, linked: true, stepUp: false };
     }
 
     await this.oauthAccountRepo.create({
@@ -352,7 +344,7 @@ export class OAuthCallbackUseCase {
       metadata: { provider: params.provider },
     });
 
-    return { sessionId: null, sessionExpiresAt: null, isNewUser: false, linked: true, stepUp: false };
+    return { sessionSecret: null, sessionHandle: null, isNewUser: false, linked: true, stepUp: false };
   }
 
   // -------------------------------------------------------------------------
@@ -362,7 +354,7 @@ export class OAuthCallbackUseCase {
   // -------------------------------------------------------------------------
   private async completeStepUp(
     stepUpUserId: string,
-    sessionId: string,
+    sessionHandle: string,
     params: { provider: OAuthProvider; userAgent: string; ipAddress: string },
     profile: Awaited<ReturnType<IOAuthProvider['getUserProfile']>>,
   ): Promise<OAuthCallbackResult> {
@@ -381,7 +373,7 @@ export class OAuthCallbackUseCase {
       );
     }
 
-    await this.sessionStore.recordStepUp(sessionId);
+    await this.sessions.stepUpByHandle(sessionHandle, [{ method: 'federated', provider: params.provider }]);
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -392,6 +384,6 @@ export class OAuthCallbackUseCase {
       metadata: { method: 'oauth', provider: params.provider },
     });
 
-    return { sessionId: null, sessionExpiresAt: null, isNewUser: false, linked: false, stepUp: true };
+    return { sessionSecret: null, sessionHandle: null, isNewUser: false, linked: false, stepUp: true };
   }
 }

@@ -38,23 +38,26 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
     async validateSessionCookie(signedCookieValue, _ipAddress, _userAgent) {
       try {
         const r = await container.validateSessionCookieUseCase.execute(signedCookieValue);
-        const account = r.valid && r.userId ? await container.accountStateService.get(r.userId) : null;
-        const accountValid = r.valid && account?.isActive === true;
+        const session = r.valid ? r.session : undefined;
+        const account = session ? await container.accountStateService.get(session.userId) : null;
+        const accountValid = !!session && account?.isActive === true;
         const rbac = accountValid && account ? { roleName: account.roleName, permissions: account.permissions } : { roleName: 'user', permissions: [] as string[] };
+        const authn = session?.authentication;
         return {
           valid: accountValid,
-          userId: r.userId ?? '',
-          email: r.email ?? '',
-          emailVerified: r.emailVerified ?? false,
+          userId: session?.userId ?? '',
+          email: session?.email ?? '',
+          emailVerified: session?.emailVerified ?? false,
           role: rbac.roleName,
           permissions: rbac.permissions,
-          aal: r.aal ?? 1,
-          mfaSatisfied: r.mfaSatisfied ?? false,
-          authTime: r.authTime?.toISOString() ?? '',
-          sessionCreatedAt: r.sessionCreatedAt?.toISOString() ?? '',
-          sessionExpiresAt: r.sessionExpiresAt?.toISOString() ?? '',
-          lastStepUpAt: r.lastStepUpAt?.toISOString() ?? '',
-          errorCode: accountValid ? (r.errorCode ?? '') : (r.valid ? 'ACCOUNT_DEACTIVATED' : (r.errorCode ?? '')),
+          // Legacy numeric AAL derived from the session's acr.
+          aal: authn?.aal ?? 1,
+          mfaSatisfied: authn?.aal === 2,
+          authTime: authn?.authTime.toISOString() ?? '',
+          sessionCreatedAt: session?.createdAt.toISOString() ?? '',
+          sessionExpiresAt: session?.idleExpiresAt.toISOString() ?? '',
+          lastStepUpAt: authn?.lastStepUpAt?.toISOString() ?? '',
+          errorCode: accountValid ? '' : (session ? 'ACCOUNT_DEACTIVATED' : (r.errorCode ?? '')),
         };
       } catch (err) {
         if (err instanceof AuthSessionStoreUnavailableError) {
@@ -148,13 +151,13 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
 
     async invalidateSession(sessionId, callerIdentity) {
       try {
-        // Route through the container's circuit-breaker-protected store so
-        // a Redis outage here fails closed the same way validation does.
-        const session = await container.sessionStore.findById(sessionId);
+        // `session_id` is the session secret (legacy callers) or, for callers
+        // that only know it, the public session handle.
+        const session = await container.sessionService.findBySecretOrHandle(sessionId);
         if (!session) {
           return { success: false, errorCode: 'SESSION_NOT_FOUND' };
         }
-        await container.sessionStore.revoke(sessionId, session.userId);
+        await container.sessionService.revoke(session.handle, 'service_revoked');
         void container.auditRepo.create({
           id: crypto.randomUUID(),
           userId: session.userId,
@@ -176,7 +179,7 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
     async invalidateAllUserSessions(userId, callerIdentity) {
       try {
         const revokedCount = await container.logoutAllUseCase.execute({
-          sessionId: '',
+          sessionHandle: '',
           userId,
           ipAddress: 'grpc',
           userAgent: 'grpc',

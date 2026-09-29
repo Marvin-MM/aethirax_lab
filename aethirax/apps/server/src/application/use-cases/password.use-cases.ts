@@ -12,7 +12,6 @@ import type {
   IRateLimiter,
   IPasswordHasher,
   IOtpHasher,
-  ISessionStore,
   ICacheStore,
   IBreachChecker,
 } from '../../ports/outbound/index.js';
@@ -22,11 +21,12 @@ import { Email } from '../../domain/value-objects/email.js';
 import { contextWordsFromEmail } from '../../domain/value-objects/password-blocklist.js';
 import { Password } from '../../domain/value-objects/password.js';
 import { PASSWORD_ONLY_MIN_LENGTH } from '../../contexts/credential/domain/password-policy.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
+import { toRotatedSession, type RotatedSession } from '../../contexts/session/application/rotated-session.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import { OtpError, NotFoundError, AuthError } from '../../shared/errors/index.js';
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
-import { Session } from '../../domain/entities/session.js';
 
 // ---------------------------------------------------------------------------
 // Request Password Reset
@@ -127,7 +127,7 @@ export class ConfirmPasswordResetUseCase {
   constructor(
     private readonly userRepo: IUserRepository,
     private readonly verificationRepo: IVerificationRepository,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly passwordHasher: IPasswordHasher,
     private readonly otpHasher: IOtpHasher,
@@ -215,11 +215,7 @@ export class ConfirmPasswordResetUseCase {
     // Revoke all sessions after password reset (security best practice),
     // plus a session_version bump (Priority 5) so the revocation isn't
     // limited to whatever this service's sorted-set index currently knows about.
-    const newVersion = await this.sessionStore.incrementUserSessionVersion(user.id);
-    await Promise.all([
-      this.sessionStore.revokeAll(user.id),
-      this.userRepo.update(user.id, { sessionVersion: newVersion }),
-    ]);
+    await this.sessions.revokeAll(user.id, 'credential_change');
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -238,21 +234,19 @@ export class ChangePasswordUseCase {
   constructor(
     private readonly userRepo: IUserRepository,
     private readonly passwordHasher: IPasswordHasher,
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly breachChecker: IBreachChecker,
-    private readonly config: { sessionTtlDays: number },
   ) {}
 
   async execute(params: {
     userId: string;
-    currentSessionId: string;
+    currentSessionHandle: string;
     currentPassword: string;
     newPassword: string;
     ipAddress: string;
     userAgent: string;
-    revokeAllSessions: boolean;
-  }): Promise<{ sessionId: string; sessionExpiresAt: Date; ttlSeconds: number }> {
+  }): Promise<RotatedSession> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     if (!user.passwordHash) {
@@ -292,26 +286,16 @@ export class ChangePasswordUseCase {
       passwordUpgradeGraceExpiresAt: null,
     });
 
-    // Sensitive account change (Priority 5): bump session_version so every
-    // old session is invalid immediately, then mint one fresh current
-    // session stamped with the new version.
-    const newVersion = await this.sessionStore.incrementUserSessionVersion(params.userId);
-    await this.userRepo.update(params.userId, { sessionVersion: newVersion });
-    if (params.revokeAllSessions) await this.sessionStore.revokeAll(params.userId);
-
-    const ttlSeconds = this.config.sessionTtlDays * 24 * 60 * 60;
-    const newSession = Session.create({
-      userId: user.id,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      userAgent: params.userAgent,
+    // Sensitive change: every session ends; this browser gets a fresh one.
+    const rotated = await this.sessions.rotateAfterSensitiveChange({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      currentHandle: params.currentSessionHandle,
+      reverifiedEvents: [{ method: 'password' }],
       ipAddress: params.ipAddress,
-      ttlSeconds,
-      sessionVersion: newVersion,
-      aal: user.mfaEnabled ? 2 : 1,
+      userAgent: params.userAgent,
+      reason: 'credential_change',
     });
-    await this.sessionStore.create(newSession, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(user.id, newSession.sessionId, ttlSeconds);
+    const newVersion = rotated.newVersion;
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -329,15 +313,16 @@ export class ChangePasswordUseCase {
       metadata: { newVersion, reason: 'password_changed' },
     });
 
-    return { sessionId: newSession.sessionId, sessionExpiresAt: newSession.expiresAt, ttlSeconds };
+    return toRotatedSession(rotated.secret, rotated.session);
   }
 
   async setInitialPassword(params: {
     userId: string;
+    currentSessionHandle: string;
     newPassword: string;
     ipAddress: string;
     userAgent: string;
-  }): Promise<{ sessionId: string; sessionExpiresAt: Date; ttlSeconds: number }> {
+  }): Promise<RotatedSession> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     if (user.passwordHash) throw new AuthError('A local password is already configured.', 'CONFLICT', 409);
@@ -353,29 +338,26 @@ export class ChangePasswordUseCase {
       userAgent: params.userAgent,
     });
     const newHash = await this.passwordHasher.hash(password.rawValue);
-    const newVersion = await this.sessionStore.incrementUserSessionVersion(user.id);
     await this.userRepo.update(user.id, {
       passwordHash: newHash,
       passwordRequiresSecondFactor: [...password.rawValue].length < PASSWORD_ONLY_MIN_LENGTH,
       passwordChangedAt: new Date(),
-      sessionVersion: newVersion,
       passwordUpgradeRequired: false,
       passwordUpgradeRequiredAt: null,
       passwordUpgradeGraceExpiresAt: null,
     });
-    await this.sessionStore.revokeAll(user.id);
-    const ttlSeconds = this.config.sessionTtlDays * 24 * 60 * 60;
-    const session = Session.create({
-      userId: user.id, email: user.email, emailVerified: user.emailVerified,
-      userAgent: params.userAgent, ipAddress: params.ipAddress, ttlSeconds,
-      sessionVersion: newVersion, aal: user.mfaEnabled ? 2 : 1, lastStepUpAt: new Date(),
+    const rotated = await this.sessions.rotateAfterSensitiveChange({
+      user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
+      currentHandle: params.currentSessionHandle,
+      reverifiedEvents: [],
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      reason: 'credential_change',
     });
-    await this.sessionStore.create(session, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(user.id, session.sessionId, ttlSeconds);
     void this.auditRepo.create({
       id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.PASSWORD_CHANGED,
       ipAddress: params.ipAddress, userAgent: params.userAgent, metadata: { initialPassword: true },
     });
-    return { sessionId: session.sessionId, sessionExpiresAt: session.expiresAt, ttlSeconds };
+    return toRotatedSession(rotated.secret, rotated.session);
   }
 }

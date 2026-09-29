@@ -1,12 +1,19 @@
 /**
- * Logout use case — revokes current session from Redis, clears cookie.
+ * Session management use cases for the legacy direct-auth API: logout,
+ * logout-all, revoke one session, list sessions, refresh.
+ *
+ * Sessions are identified to clients only by their public HANDLE — never by
+ * the cookie secret (§7.1). IP addresses are masked in all output.
  */
-import type { ISessionStore, IAuditLogRepository, IUserRepository } from '../../ports/outbound/index.js';
+import type { IAuditLogRepository } from '../../ports/outbound/index.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
+import { maskIp } from '../../contexts/session/domain/device.js';
 import { AuditEventType } from '../../shared/types/index.js';
-import { bestEffort } from '../shared/best-effort.js';
+import type { SessionInfo } from '../../shared/types/index.js';
 
 export interface LogoutInput {
-  sessionId: string;
+  /** Public handle of the session making the request. */
+  sessionHandle: string;
   userId: string;
   ipAddress: string;
   userAgent: string;
@@ -24,45 +31,38 @@ function actorFields(input: LogoutInput): { actorType?: 'service'; serviceCaller
 
 export class LogoutUseCase {
   constructor(
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
   ) {}
 
   async execute(input: LogoutInput): Promise<void> {
-    await this.sessionStore.revoke(input.sessionId, input.userId);
-
+    await this.sessions.revoke(input.sessionHandle, 'logout');
     void this.auditRepo.create({
       id: crypto.randomUUID(),
       userId: input.userId,
       eventType: AuditEventType.LOGOUT,
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
+      metadata: { sessionHandle: input.sessionHandle },
     });
   }
 }
 
 /**
- * Logout-all use case — revokes all known sessions for a user AND bumps the
- * session_version counter (Priority 5), so even a session this service
- * doesn't have a sorted-set reference for (a stale write, a missed index
- * update) still fails validation on its next use. One Redis write, no DB
- * read on the validation hot path; the DB column is updated only for
- * cold-start recovery, never for enforcement.
+ * Revoke every session of the user (and bump the revoke-all version so no
+ * session missed by the index survives).
  */
 export class LogoutAllUseCase {
   constructor(
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
-    private readonly userRepo: IUserRepository,
   ) {}
 
   async execute(input: LogoutInput): Promise<number> {
-    const [revokedCount, newVersion] = await Promise.all([
-      this.sessionStore.revokeAll(input.userId),
-      this.sessionStore.incrementUserSessionVersion(input.userId),
-    ]);
-
-    bestEffort(this.userRepo.update(input.userId, { sessionVersion: newVersion }));
+    const { handles, newVersion } = await this.sessions.revokeAll(
+      input.userId,
+      input.serviceCaller ? 'service_revoked' : 'logout_all',
+    );
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -70,7 +70,7 @@ export class LogoutAllUseCase {
       eventType: AuditEventType.ALL_SESSIONS_REVOKED,
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
-      metadata: { revokedCount },
+      metadata: { revokedCount: handles.length },
       ...actorFields(input),
     });
     void this.auditRepo.create({
@@ -83,100 +83,65 @@ export class LogoutAllUseCase {
       ...actorFields(input),
     });
 
-    return revokedCount;
+    return handles.length;
   }
 }
 
 /**
- * Revoke a specific session (by session owner only).
+ * Revoke one of the caller's own sessions by public handle.
  */
 export class RevokeSessionUseCase {
   constructor(
-    private readonly sessionStore: ISessionStore,
+    private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
   ) {}
 
   async execute(params: {
-    sessionIdToRevoke: string;
+    sessionHandle: string;
     requestingUserId: string;
     ipAddress: string;
     userAgent: string;
   }): Promise<void> {
-    const session = await this.sessionStore.findById(params.sessionIdToRevoke);
+    const session = await this.sessions.findByHandle(params.sessionHandle);
+    // Silently ignore other users' sessions: never reveal whether a handle exists.
+    if (!session || session.userId !== params.requestingUserId) return;
 
-    if (!session || session.userId !== params.requestingUserId) {
-      // Return silently — don't reveal whether session exists
-      return;
-    }
-
-    await this.sessionStore.revoke(params.sessionIdToRevoke, params.requestingUserId);
-
+    await this.sessions.revoke(params.sessionHandle, 'user_revoked');
     void this.auditRepo.create({
       id: crypto.randomUUID(),
       userId: params.requestingUserId,
       eventType: AuditEventType.SESSION_REVOKED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
-      metadata: { revokedSessionId: params.sessionIdToRevoke },
+      metadata: { sessionHandle: params.sessionHandle },
     });
   }
 }
 
 /**
- * List all active sessions for a user.
+ * List the caller's active sessions. `sessionId` carries the public handle
+ * (the legacy field name is kept for compatibility — it never was, and never
+ * will be again, the authenticating secret).
  */
-import type { SessionInfo } from '../../shared/types/index.js';
-
 export class ListSessionsUseCase {
-  constructor(private readonly sessionStore: ISessionStore) {}
+  constructor(private readonly sessions: SessionService) {}
 
-  async execute(params: {
-    userId: string;
-    currentSessionId: string;
-  }): Promise<SessionInfo[]> {
-    const sessions = await this.sessionStore.listByUserId(params.userId);
-
-    return sessions.map((s) => ({
-      sessionId: s.sessionId,
-      userAgent: s.userAgent,
-      ipAddress: s.ipAddress,
-      maskedIp: maskIpAddress(s.ipAddress),
-      createdAt: s.createdAt,
-      lastSeenAt: s.lastSeenAt,
-      expiresAt: s.expiresAt,
-      isCurrent: s.sessionId === params.currentSessionId,
-    }));
+  async execute(params: { userId: string; currentSessionHandle: string }): Promise<SessionInfo[]> {
+    const sessions = await this.sessions.list(params.userId);
+    return sessions.map((s) => {
+      const masked = maskIp(s.state.core.ipAddress);
+      return {
+        sessionId: s.handle,
+        userAgent: s.state.core.userAgent,
+        ipAddress: masked,
+        maskedIp: masked,
+        device: s.state.core.device.label,
+        sessionClass: s.sessionClass,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+        expiresAt: s.idleExpiresAt,
+        isCurrent: s.handle === params.currentSessionHandle,
+      };
+    });
   }
-}
-
-/**
- * Refresh session TTL (sliding window expiry).
- */
-export class RefreshSessionUseCase {
-  constructor(private readonly sessionStore: ISessionStore) {}
-
-  async execute(params: {
-    sessionId: string;
-    newTtlSeconds: number;
-  }): Promise<void> {
-    await this.sessionStore.refresh(params.sessionId, params.newTtlSeconds);
-  }
-}
-
-/**
- * Masks the last segment of an IP address for privacy.
- * IPv4: 192.168.1.xxx → 192.168.1.***
- * IPv6: partial masking
- */
-function maskIpAddress(ip: string): string {
-  if (ip.includes('.')) {
-    const parts = ip.split('.');
-    parts[parts.length - 1] = '***';
-    return parts.join('.');
-  }
-  if (ip.includes(':')) {
-    const parts = ip.split(':');
-    return parts.slice(0, 4).join(':') + ':****:****:****:****';
-  }
-  return '***.***.***.**';
 }

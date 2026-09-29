@@ -4,7 +4,6 @@
  */
 import type {
   IUserRepository,
-  ISessionStore,
   IPasswordHasher,
   IOtpHasher,
   IEmailSender,
@@ -30,7 +29,7 @@ import type {
   EmailOutboxRecord,
   EnqueueEmailInput,
 } from '../../src/ports/outbound/index.js';
-import type { Session, SessionData } from '../../src/domain/entities/session.js';
+import { createTestSessionService } from './in-memory-session-store.js';
 import type { User, EmailVerification, PhoneVerification, AuditLog } from '../../src/domain/entities/index.js';
 
 // ---------------------------------------------------------------------------
@@ -64,63 +63,10 @@ export function createMockUserRepo(overrides: Partial<IUserRepository> = {}): IU
 }
 
 // ---------------------------------------------------------------------------
-// Mock Session Store
+// Session service (real SessionService over an in-memory store)
 // ---------------------------------------------------------------------------
-export function createMockSessionStore(overrides: Partial<ISessionStore> = {}): ISessionStore {
-  const sessions = new Map<string, Session>();
-  const userSets = new Map<string, Set<string>>();
-  const versions = new Map<string, number>();
-
-  const store: ISessionStore = {
-    create: async (session: Session) => { sessions.set(session.sessionId, session); },
-    findById: async (id: string) => sessions.get(id) ?? null,
-    refresh: async (_sessionId: string, _newTtl: number) => {},
-    revoke: async (sessionId: string, userId: string) => {
-      sessions.delete(sessionId);
-      userSets.get(userId)?.delete(sessionId);
-    },
-    revokeAll: async (userId: string) => {
-      const ids = userSets.get(userId) ?? new Set<string>();
-      for (const id of ids) sessions.delete(id);
-      userSets.delete(userId);
-      return ids.size;
-    },
-    listByUserId: async (userId: string): Promise<SessionData[]> => {
-      const ids = [...(userSets.get(userId) ?? [])];
-      return ids.map((id) => {
-        const s = sessions.get(id);
-        return s ? s.toRedisData() : null;
-      }).filter(Boolean) as SessionData[];
-    },
-    addToUserSessionSet: async (userId: string, sessionId: string) => {
-      if (!userSets.has(userId)) userSets.set(userId, new Set());
-      userSets.get(userId)!.add(sessionId);
-    },
-    getUserSessionVersion: async (userId: string) => versions.get(userId) ?? null,
-    seedUserSessionVersion: async (userId: string, version: number) => {
-      if (!versions.has(userId)) versions.set(userId, version);
-    },
-    incrementUserSessionVersion: async (userId: string) => {
-      const next = (versions.get(userId) ?? 0) + 1;
-      versions.set(userId, next);
-      return next;
-    },
-    rotate: async (oldSessionId: string | null, newSession: Session, ttlSeconds: number) => {
-      await store.create(newSession, ttlSeconds);
-      await store.addToUserSessionSet(newSession.userId, newSession.sessionId, ttlSeconds);
-      if (oldSessionId && oldSessionId !== newSession.sessionId) {
-        await store.revoke(oldSessionId, newSession.userId);
-      }
-    },
-    recordStepUp: async (sessionId: string) => {
-      const s = sessions.get(sessionId);
-      if (s) sessions.set(sessionId, s.withStepUp());
-    },
-    markEmailVerified: async (_userId: string) => {},
-    ...overrides,
-  };
-
-  return store;
+export function createMockSessionStore(options: Parameters<typeof createTestSessionService>[0] = {}) {
+  return createTestSessionService(options);
 }
 
 // ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ import { logger } from './infrastructure/logger.js';
 import { initRedis, disconnectRedis } from './adapters/outbound/cache/redis-client.js';
 import { disconnectPrisma, getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
 import { createContainer } from './infrastructure/container.js';
-import { createHttpServer } from './server.js';
+import { createHttpServer, createInternalServer } from './server.js';
 import { OtpCleanupJob } from './infrastructure/jobs/otp-cleanup.job.js';
 import { AuditIpMaskJob } from './infrastructure/jobs/audit-ip-mask.job.js';
 import { EmailOutboxWorker } from './infrastructure/jobs/email-outbox.worker.js';
@@ -105,6 +105,11 @@ async function bootstrap() {
   app.listen(env.PORT);
   logger.info({ port: env.PORT }, `[Bootstrap] HTTP server listening on port ${env.PORT}`);
 
+  // Private Interaction API: separate listener, never routed publicly.
+  const internalApp = createInternalServer(env, container);
+  internalApp.listen({ port: env.INTERNAL_API_PORT, hostname: env.INTERNAL_API_HOST });
+  logger.info({ host: env.INTERNAL_API_HOST, port: env.INTERNAL_API_PORT }, '[Bootstrap] Interaction API listening (private)');
+
   // Step 6: Start gRPC server
   // Defer gRPC import to avoid loading proto unnecessarily in tests
   const { createGrpcServer, shutdownGrpcServer } = await import('./adapters/inbound/grpc/grpc-server.js');
@@ -145,7 +150,8 @@ async function bootstrap() {
     try {
       // Stop accepting new HTTP connections and gRPC calls
       await app.server?.stop();
-      logger.info('[Shutdown] HTTP server stopped');
+      await internalApp.server?.stop();
+      logger.info('[Shutdown] HTTP servers stopped');
       await shutdownGrpcServer(grpcServer);
       logger.info('[Shutdown] gRPC server stopped');
 

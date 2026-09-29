@@ -9,6 +9,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { HealthCheckUseCase } from '../../../../application/use-cases/profile.use-cases.js';
 import type { IEmailOutboxRepository } from '../../../../ports/outbound/index.js';
 import { getAuditFailureStats } from '../../../../infrastructure/observability/audit-failure-stats.js';
+import { getLegacyUsage } from '../../../../infrastructure/observability/legacy-usage.js';
 import { activeVerificationKeys, type KeyLike } from '../../../../shared/crypto/key-ring.js';
 
 interface HealthRoutesDeps {
@@ -67,6 +68,7 @@ export function createHealthRoutes(deps: HealthRoutesDeps) {
         audit: {
           failedWrites: getAuditFailureStats(),
         },
+        legacyUsage: getLegacyUsage(),
         timestamp: new Date().toISOString(),
         uptime: process.uptime(),
         version: process.env['npm_package_version'] ?? '1.0.0',

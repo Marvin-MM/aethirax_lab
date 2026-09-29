@@ -5,14 +5,13 @@
 import Elysia from 'elysia';
 import { z } from 'zod';
 import { oauthCallbackSchema, oauthProviderSchema } from '../schemas/index.js';
-import { setSessionCookie, requireAuth, type CookieSameSite } from '../middleware/session.middleware.js';
-import { setCsrfCookie } from '../middleware/csrf.middleware.js';
+import { requireAuth } from '../middleware/session.middleware.js';
+import type { SessionCookies } from '../../../../contexts/session/adapters/http/session-cookies.js';
 import { requireStepUp } from '../middleware/step-up.middleware.js';
 import { successResponse } from '../middleware/error-handler.js';
 import { AuthError } from '../../../../shared/errors/index.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { OAuthAuthorizeUseCase, OAuthCallbackUseCase } from '../../../../application/use-cases/oauth.use-cases.js';
-import type { KeyLike } from '../../../../shared/crypto/key-ring.js';
 import type { VerifyMfaChallengeUseCase } from '../../../../application/use-cases/mfa.use-cases.js';
 import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
 
@@ -22,13 +21,9 @@ interface OAuthRoutesDeps {
   verifyMfaChallenge: VerifyMfaChallengeUseCase;
   frontendAfterOAuthUrl: string;
   allowedFrontendCallbackUrls: string[];
-  cookieName: string;
-  cookieSecret: KeyLike;
-  cookieDomain: string;
-  cookieSameSite: CookieSameSite;
-  csrfSigningKey: KeyLike;
-  sessionTtlDays: number;
-  rememberMeTtlDays: number;
+  cookies: SessionCookies;
+  /** Legacy shared cookie domain for the short-lived social pre-auth cookie. */
+  legacyCookieDomain: string;
   isTrustedProxy: (ip: string) => boolean;
 }
 
@@ -60,19 +55,10 @@ export function createOAuthRoutes(deps: OAuthRoutesDeps) {
         ...(parsed.remember_me !== undefined && { rememberMe: parsed.remember_me }),
         ipAddress: resolveClientIp({ request: ctx.request, server: ctx.server, isTrustedProxy: deps.isTrustedProxy }),
         userAgent: ctx.request.headers.get('user-agent') ?? '',
+        currentSessionSecret: getAuth(ctx)?.sessionSecret ?? null,
       });
-      const ttlSeconds = (parsed.remember_me ? deps.rememberMeTtlDays : deps.sessionTtlDays) * 24 * 60 * 60;
-      await setSessionCookie({
-        set: ctx.set as { headers: Record<string, string> }, cookieName: deps.cookieName,
-        sessionId: result.sessionId, cookieSecret: deps.cookieSecret, ttlSeconds,
-        domain: deps.cookieDomain, secure: process.env['NODE_ENV'] !== 'development', sameSite: deps.cookieSameSite,
-      });
-      setCsrfCookie({
-        set: ctx.set as { headers: Record<string, unknown> }, sessionId: result.sessionId,
-        csrfSigningKey: deps.csrfSigningKey, secure: process.env['NODE_ENV'] !== 'development', ttlSeconds,
-        domain: deps.cookieDomain, sameSite: deps.cookieSameSite,
-      });
-      appendSetCookie(ctx.set, `oauth_pre_auth=; HttpOnly; Max-Age=0; Path=/api/v1/auth/oauth; SameSite=Lax${process.env['NODE_ENV'] !== 'development' ? '; Secure' : ''}${deps.cookieDomain ? `; Domain=${deps.cookieDomain}` : ''}`);
+      await deps.cookies.issue(ctx.set as { headers: Record<string, unknown> }, result, { legacy: true });
+      appendSetCookie(ctx.set, `oauth_pre_auth=; HttpOnly; Max-Age=0; Path=/api/v1/auth/oauth; SameSite=Lax${process.env['NODE_ENV'] !== 'development' ? '; Secure' : ''}${deps.legacyCookieDomain ? `; Domain=${deps.legacyCookieDomain}` : ''}`);
       return successResponse({ userId: result.userId, email: result.email });
     })
     .get('/:provider/authorize', async ({ params, query, set }) => {
@@ -149,7 +135,8 @@ export function createOAuthRoutes(deps: OAuthRoutesDeps) {
           userAgent,
           ipAddress: ip,
           ...(auth?.userId !== undefined && { currentUserId: auth.userId }),
-          ...(auth?.sessionId !== undefined && { currentSessionId: auth.sessionId }),
+          ...(auth?.sessionHandle !== undefined && { currentSessionHandle: auth.sessionHandle }),
+          currentSessionSecret: auth?.sessionSecret ?? null,
         });
 
         const frontendUrl = result.returnTo ?? deps.frontendAfterOAuthUrl;
@@ -158,40 +145,22 @@ export function createOAuthRoutes(deps: OAuthRoutesDeps) {
         }
 
         if ('mfaRequired' in result && result.mfaRequired) {
-          appendSetCookie(set, `oauth_pre_auth=${encodeURIComponent(result.preAuthToken)}; HttpOnly; Max-Age=300; Path=/api/v1/auth/oauth; SameSite=Lax${process.env['NODE_ENV'] !== 'development' ? '; Secure' : ''}${deps.cookieDomain ? `; Domain=${deps.cookieDomain}` : ''}`);
+          appendSetCookie(set, `oauth_pre_auth=${encodeURIComponent(result.preAuthToken)}; HttpOnly; Max-Age=300; Path=/api/v1/auth/oauth; SameSite=Lax${process.env['NODE_ENV'] !== 'development' ? '; Secure' : ''}${deps.legacyCookieDomain ? `; Domain=${deps.legacyCookieDomain}` : ''}`);
           return redirect(redirectSet, `${frontendUrl}?mfa_required=true`);
         }
 
         // Link flow: no session to set — the user was already logged in.
-        if (result.linked || !result.sessionId) {
+        if (result.linked || !result.sessionSecret) {
           return redirect(redirectSet, `${frontendUrl}?linked=true`);
         }
 
-        const ttlSeconds = deps.sessionTtlDays * 24 * 60 * 60;
-
-        await setSessionCookie({
-          set: set as { headers: Record<string, string> },
-          cookieName: deps.cookieName,
-          sessionId: result.sessionId,
-          cookieSecret: deps.cookieSecret,
-          ttlSeconds,
-          domain: deps.cookieDomain,
-          secure: process.env['NODE_ENV'] !== 'development',
-          sameSite: deps.cookieSameSite,
-        });
-        // Rotate the CSRF token to bind it to the newly created session
-        // (Priority 9). This is the GET callback exempted from CSRF
-        // verification itself (protected by the one-time `state` instead),
-        // but it still must issue a token bound to the new session.
-        setCsrfCookie({
-          set: set as { headers: Record<string, unknown> },
-          sessionId: result.sessionId,
-          csrfSigningKey: deps.csrfSigningKey,
-          secure: process.env['NODE_ENV'] !== 'development',
-          ttlSeconds,
-          domain: deps.cookieDomain,
-          sameSite: deps.cookieSameSite,
-        });
+        // New session + CSRF token bound to it (this GET callback is itself
+        // protected by the one-time `state`).
+        await deps.cookies.issue(set as { headers: Record<string, unknown> }, {
+          sessionSecret: result.sessionSecret,
+          sessionHandle: result.sessionHandle,
+          sessionClass: 'standard',
+        }, { legacy: true });
 
         const redirectUrl = result.isNewUser
           ? `${frontendUrl}?new_user=true`

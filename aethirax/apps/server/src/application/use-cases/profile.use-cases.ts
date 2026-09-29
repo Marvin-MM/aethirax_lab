@@ -15,13 +15,15 @@ import { Email } from '../../domain/value-objects/email.js';
 import { Username } from '../../domain/value-objects/username.js';
 import { PhoneNumber } from '../../domain/value-objects/phone-number.js';
 import { Password } from '../../domain/value-objects/password.js';
+import type { SessionService } from '../../contexts/session/application/session.service.js';
+import { toRotatedSession, type RotatedSession } from '../../contexts/session/application/rotated-session.js';
+import type { AccountStateService } from '../services/account-state.service.js';
 import { NotFoundError, ConflictError, AuthError, OtpError } from '../../shared/errors/index.js';
 import { AuditEventType, type UserProfile, type OAuthProvider } from '../../shared/types/index.js';
 import { toPublicUser } from '../mappers/public-user.mapper.js';
 import type { RbacService } from '../services/rbac.service.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
-import { Session } from '../../domain/entities/session.js';
 import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js';
 
 // ---------------------------------------------------------------------------
@@ -239,16 +241,17 @@ export class CompleteEmailChangeUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
-    private readonly sessionStore: ISessionStore,
-    private readonly config: { sessionTtlDays: number },
+    private readonly sessions: SessionService,
   ) {}
 
   async execute(params: {
     userId: string;
+    /** Public handle of the caller's session (rotated). */
+    currentSessionHandle: string;
     otp: string;
     ipAddress: string;
     userAgent: string;
-  }): Promise<{ sessionId: string; sessionExpiresAt: Date; ttlSeconds: number }> {
+  }): Promise<RotatedSession> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     if (!user.pendingEmail) {
@@ -293,25 +296,14 @@ export class CompleteEmailChangeUseCase {
     // sessions so they don't keep presenting the stale email, and bump
     // session_version for the same Priority 5 defense-in-depth reason
     // used after password changes.
-    const newVersion = await this.sessionStore.incrementUserSessionVersion(params.userId);
-    await Promise.all([
-      this.sessionStore.revokeAll(params.userId),
-      this.userRepo.update(params.userId, { sessionVersion: newVersion }),
-    ]);
-
-    const ttlSeconds = this.config.sessionTtlDays * 24 * 60 * 60;
-    const newSession = Session.create({
-      userId: params.userId,
-      email: pendingEmail,
-      emailVerified: true,
-      userAgent: params.userAgent,
+    const rotated = await this.sessions.rotateAfterSensitiveChange({
+      user: { id: params.userId, email: pendingEmail, emailVerified: true },
+      currentHandle: params.currentSessionHandle,
+      reverifiedEvents: [],
       ipAddress: params.ipAddress,
-      ttlSeconds,
-      sessionVersion: newVersion,
-      aal: user.mfaEnabled ? 2 : 1,
+      userAgent: params.userAgent,
+      reason: 'credential_change',
     });
-    await this.sessionStore.create(newSession, ttlSeconds);
-    await this.sessionStore.addToUserSessionSet(params.userId, newSession.sessionId, ttlSeconds);
 
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -321,14 +313,13 @@ export class CompleteEmailChangeUseCase {
       userAgent: params.userAgent,
     });
 
-    return { sessionId: newSession.sessionId, sessionExpiresAt: newSession.expiresAt, ttlSeconds };
+    return toRotatedSession(rotated.secret, rotated.session);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Validate Session (for gRPC use)
+// Validate Session (DEPRECATED legacy gRPC ValidateSession)
 // ---------------------------------------------------------------------------
-import type { ISessionStore } from '../../ports/outbound/index.js';
 
 export interface ValidateSessionResult {
   valid: boolean;
@@ -338,10 +329,15 @@ export interface ValidateSessionResult {
   errorCode?: string;
 }
 
+/**
+ * `session_id` is the raw session secret (what legacy callers extracted from
+ * the signed cookie). Same validation as every other path (SessionService),
+ * plus the cached account state (Postgres stays off the hot path).
+ */
 export class ValidateSessionUseCase {
   constructor(
-    private readonly sessionStore: ISessionStore,
-    private readonly userRepo: IUserRepository,
+    private readonly sessions: SessionService,
+    private readonly accountState: AccountStateService,
   ) {}
 
   async execute(params: {
@@ -349,39 +345,17 @@ export class ValidateSessionUseCase {
     ipAddress?: string;
     userAgent?: string;
   }): Promise<ValidateSessionResult> {
-    const session = await this.sessionStore.findById(params.sessionId);
+    const result = await this.sessions.validate(params.sessionId);
+    if (!result.valid) return { valid: false, errorCode: result.reason };
 
-    if (!session) {
-      return { valid: false, errorCode: 'SESSION_NOT_FOUND' };
-    }
-
-    // Both lifetimes — sliding idle timeout AND the absolute cap. Checking
-    // only expiresAt here previously let this gRPC path accept sessions the
-    // HTTP path (ValidateSessionCookieUseCase) had already aged out.
-    if (session.isExpired()) {
-      return { valid: false, errorCode: 'SESSION_EXPIRED' };
-    }
-
-    // Version-based revoke-all (Priority 5) must hold on every validation
-    // path: a session missed by revokeAll's index (the exact case the
-    // version bump exists for) must not stay valid just because the caller
-    // came in over gRPC instead of HTTP.
-    const currentVersion = await this.sessionStore.getUserSessionVersion(session.userId);
-    if (currentVersion !== null && session.isRevokedByVersion(currentVersion)) {
-      return { valid: false, errorCode: 'SESSION_INVALID' };
-    }
-
-    // Fetch user to check isActive status
-    const user = await this.userRepo.findById(session.userId);
-    if (!user || !user.isActive) {
-      return { valid: false, errorCode: 'SESSION_INVALID' };
-    }
+    const account = await this.accountState.get(result.session.userId);
+    if (!account?.isActive) return { valid: false, errorCode: 'SESSION_INVALID' };
 
     return {
       valid: true,
-      userId: session.userId,
-      email: session.email,
-      emailVerified: user.emailVerified,
+      userId: result.session.userId,
+      email: result.session.email,
+      emailVerified: result.session.emailVerified,
     };
   }
 }

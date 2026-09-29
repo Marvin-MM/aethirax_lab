@@ -63,7 +63,6 @@ describe('OAuth signup requires verified email (Priority 12)', () => {
     const provider = buildProvider({ emailVerified: false });
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(
@@ -95,7 +94,6 @@ describe('OAuth login resolves by provider identity, then verified email (Priori
     const provider = buildProvider({ email: 'user@example.com' });
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(useCase.execute({ provider: 'google', code: 'c', state: 's1', userAgent: 'ua', ipAddress: '127.0.0.1' }))
@@ -116,7 +114,6 @@ describe('OAuth login resolves by provider identity, then verified email (Priori
     const provider = buildProvider({ email: 'user@example.com', emailVerified: false });
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(
@@ -147,11 +144,10 @@ describe('OAuth login resolves by provider identity, then verified email (Priori
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     const result = await useCase.execute({ provider: 'google', code: 'c', state: 's1', userAgent: 'ua', ipAddress: '127.0.0.1' });
-    expect(result.sessionId).toBeString();
+    expect(result.sessionSecret).toBeString();
     expect(result.isNewUser).toBe(false);
   });
 
@@ -170,7 +166,6 @@ describe('OAuth login resolves by provider identity, then verified email (Priori
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(
@@ -190,12 +185,11 @@ describe('Explicit OAuth linking (Priority 12)', () => {
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     const result = await useCase.execute({ provider: 'google', code: 'c', state: 's1', currentUserId: 'u1', userAgent: 'ua', ipAddress: '127.0.0.1' });
     expect(result.linked).toBe(true);
-    expect(result.sessionId).toBeNull();
+    expect(result.sessionSecret).toBeNull();
     expect(oauthAccountRepo.links).toEqual([
       expect.objectContaining({ userId: 'u1', provider: 'google', providerUserId: 'pid-1' }),
     ]);
@@ -212,7 +206,6 @@ describe('Explicit OAuth linking (Priority 12)', () => {
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(
@@ -251,15 +244,15 @@ describe('OAuth step-up (Priority 11/12)', () => {
     await oauthAccountRepo.create({ id: 'link-1', userId: 'u1', provider: 'google', providerUserId: 'pid-1' });
     const cacheStore = createMockCacheStore();
     await setupState(cacheStore, { flowType: 'step_up', stepUpUserId: 'u1' });
-    let steppedUpSessionId: string | null = null;
-    const sessionStore = createMockSessionStore({
-      recordStepUp: async (sessionId) => { steppedUpSessionId = sessionId; },
+    const sessionStore = createMockSessionStore();
+    const current = await sessionStore.issue({
+      user: { id: 'u1', email: 'user@example.com', emailVerified: true },
+      sessionClass: 'standard', authEvents: [{ method: 'password' }], ipAddress: '127.0.0.1', userAgent: 'ua',
     });
 
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, sessionStore, createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     const result = await useCase.execute({
@@ -267,17 +260,16 @@ describe('OAuth step-up (Priority 11/12)', () => {
       code: 'c',
       state: 's1',
       currentUserId: 'u1',
-      currentSessionId: 'sess-1',
+      currentSessionHandle: current.session.handle,
       userAgent: 'ua',
       ipAddress: '127.0.0.1',
     });
 
     expect(result.stepUp).toBe(true);
-    expect(result.sessionId).toBeNull();
-    expect(steppedUpSessionId).not.toBeNull();
-    // Non-null assertion: the not.toBeNull() above guarantees this at runtime;
-    // the cast is required because Bun's expect() types don't narrow the outer variable.
-    expect(steppedUpSessionId!).toBe('sess-1');
+    expect(result.sessionSecret).toBeNull();
+    // The CURRENT session now carries federated re-authentication evidence.
+    const after = await sessionStore.validate(current.secret);
+    expect(after.valid && after.session.authentication.methods).toContain('federated');
   });
 
   test('rejects OAuth step-up when the provider identity is linked to another user', async () => {
@@ -291,7 +283,6 @@ describe('OAuth step-up (Priority 11/12)', () => {
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await expect(
@@ -300,7 +291,7 @@ describe('OAuth step-up (Priority 11/12)', () => {
         code: 'c',
         state: 's1',
         currentUserId: 'u1',
-        currentSessionId: 'sess-1',
+        currentSessionHandle: 'ses_1',
         userAgent: 'ua',
         ipAddress: '127.0.0.1',
       }),
@@ -318,7 +309,6 @@ describe('Provider tokens are never persisted (Priority 12)', () => {
     const provider = buildProvider();
     const useCase = new OAuthCallbackUseCase(
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
-      { sessionTtlDays: 7 },
     );
 
     await useCase.execute({ provider: 'google', code: 'c', state: 's1', userAgent: 'ua', ipAddress: '127.0.0.1' });

@@ -5,14 +5,13 @@
 import Elysia from 'elysia';
 import { updateProfileSchema, updatePhoneSchema, updateEmailSchema, confirmEmailChangeSchema } from '../schemas/index.js';
 import { successResponse } from '../middleware/error-handler.js';
-import { requireAuth, setSessionCookie, type CookieSameSite } from '../middleware/session.middleware.js';
-import { setCsrfCookie } from '../middleware/csrf.middleware.js';
+import { requireAuth } from '../middleware/session.middleware.js';
+import type { SessionCookies } from '../../../../contexts/session/adapters/http/session-cookies.js';
 import { requireStepUp } from '../middleware/step-up.middleware.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { GetProfileUseCase, UpdateProfileUseCase, UpdatePhoneUseCase, RequestEmailChangeUseCase, CompleteEmailChangeUseCase } from '../../../../application/use-cases/profile.use-cases.js';
 import type { SendPhoneVerificationUseCase } from '../../../../application/use-cases/phone-verification.use-cases.js';
 import type { ListSessionsUseCase, RevokeSessionUseCase } from '../../../../application/use-cases/session.use-cases.js';
-import type { KeyLike } from '../../../../shared/crypto/key-ring.js';
 
 interface ProfileRoutesDeps {
   getProfile: GetProfileUseCase;
@@ -24,11 +23,7 @@ interface ProfileRoutesDeps {
   listSessions: ListSessionsUseCase;
   revokeSession: RevokeSessionUseCase;
   isTrustedProxy: (ip: string) => boolean;
-  cookieName: string;
-  cookieSecret: KeyLike;
-  cookieDomain: string;
-  cookieSameSite: CookieSameSite;
-  csrfSigningKey: KeyLike;
+  cookies: SessionCookies;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -106,31 +101,12 @@ export function createProfileRoutes(deps: ProfileRoutesDeps) {
 
       const result = await deps.completeEmailChange.execute({
         userId: authCtx.userId,
+        currentSessionHandle: authCtx.sessionHandle,
         otp: parsed.otp,
         ipAddress: ip,
         userAgent,
       });
-
-      const secure = process.env['NODE_ENV'] !== 'development';
-      await setSessionCookie({
-        set: set as { headers: Record<string, string> },
-        cookieName: deps.cookieName,
-        sessionId: result.sessionId,
-        cookieSecret: deps.cookieSecret,
-        ttlSeconds: result.ttlSeconds,
-        domain: deps.cookieDomain,
-        secure,
-        sameSite: deps.cookieSameSite,
-      });
-      setCsrfCookie({
-        set: set as { headers: Record<string, unknown> },
-        sessionId: result.sessionId,
-        csrfSigningKey: deps.csrfSigningKey,
-        secure,
-        ttlSeconds: result.ttlSeconds,
-        domain: deps.cookieDomain,
-        sameSite: deps.cookieSameSite,
-      });
+      await deps.cookies.issue(set, result, { legacy: true });
 
       return successResponse({ message: 'Email address updated. You have been logged out of all other sessions.' });
     })
@@ -139,7 +115,7 @@ export function createProfileRoutes(deps: ProfileRoutesDeps) {
       const authCtx = requireAuth(getAuth(ctx));
       const sessions = await deps.listSessions.execute({
         userId: authCtx.userId,
-        currentSessionId: authCtx.sessionId,
+        currentSessionHandle: authCtx.sessionHandle,
       });
       return successResponse(sessions);
     })
@@ -151,7 +127,8 @@ export function createProfileRoutes(deps: ProfileRoutesDeps) {
       const userAgent = request.headers.get('user-agent') ?? '';
 
       await deps.revokeSession.execute({
-        sessionIdToRevoke: params.sessionId,
+        // The path parameter carries the public session handle.
+        sessionHandle: params.sessionId,
         requestingUserId: authCtx.userId,
         ipAddress: ip,
         userAgent,

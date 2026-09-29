@@ -1,0 +1,123 @@
+/**
+ * Interaction API contract (§17.3): the private API the hosted web app calls
+ * to drive sign-in and account flows. The backend is the state machine; each
+ * response tells the web app which step to render next.
+ *
+ * Types and Zod schemas only — shared by the server (validation) and the web
+ * app (form schemas via Conform).
+ */
+import { z } from 'zod';
+
+// ---------------------------------------------------------------------------
+// Steps
+// ---------------------------------------------------------------------------
+
+export const INTERACTION_STEP_TYPES = [
+  'show_login',
+  'show_signup',
+  'show_verify_email',
+  'show_mfa',
+  'show_terms',
+  'show_link_account',
+  'show_password_change',
+  'show_restore_account',
+  'show_logout_confirmation',
+  'redirect',
+  'error',
+] as const;
+export type InteractionStepType = (typeof INTERACTION_STEP_TYPES)[number];
+
+export interface ClientBranding {
+  display_name: string;
+  logo_url: string | null;
+  primary_color: string | null;
+  accent_color: string | null;
+}
+
+export interface LegalDocumentSummary {
+  id: string;
+  type: 'terms_of_service' | 'privacy_policy';
+  version: string;
+  content_url: string;
+  is_material_change: boolean;
+}
+
+export type SecondFactorMethod = 'totp' | 'passkey' | 'recovery_code';
+
+export type InteractionStep =
+  | { type: 'show_login'; login_hint: string | null; methods: { password: boolean; passkey: boolean; social: string[] }; signup_allowed: boolean; turnstile_required: boolean }
+  | { type: 'show_signup'; documents: LegalDocumentSummary[]; turnstile_required: boolean }
+  | { type: 'show_verify_email'; masked_email: string }
+  | { type: 'show_mfa'; methods: SecondFactorMethod[] }
+  | { type: 'show_terms'; documents: LegalDocumentSummary[] }
+  | { type: 'show_link_account'; provider: string; masked_email: string }
+  | { type: 'show_password_change'; reason: 'credential_reset_required' | 'recovery' | 'policy' }
+  | { type: 'show_restore_account'; hard_delete_after: string }
+  | { type: 'show_logout_confirmation'; client_name: string | null }
+  | { type: 'redirect'; location: string }
+  | { type: 'error'; code: string; message: string };
+
+export interface InteractionResponse {
+  interaction_id: string;
+  step: InteractionStep;
+  /** Render into every form of this interaction; the backend verifies it. */
+  csrf_token: string;
+  client: { client_id: string; branding: ClientBranding } | null;
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+const csrf = z.string().min(20).max(256);
+const email = z.string().trim().email().max(320);
+
+export const startInteractionSchema = z.object({
+  purpose: z.enum(['sign_in', 'admin_sign_in']).default('sign_in'),
+  client_id: z.string().min(1).max(128).optional(),
+  return_to: z.string().url().max(2048).optional(),
+});
+export type StartInteractionRequest = z.infer<typeof startInteractionSchema>;
+
+export const passwordLoginSchema = z.object({
+  csrf_token: csrf,
+  email,
+  password: z.string().min(1).max(1024),
+  remember_me: z.boolean().default(false),
+  turnstile_token: z.string().max(4096).optional(),
+});
+export type PasswordLoginRequest = z.infer<typeof passwordLoginSchema>;
+
+export const signupSchema = z.object({
+  csrf_token: csrf,
+  email,
+  password: z.string().min(1).max(1024),
+  first_name: z.string().trim().min(1).max(100),
+  last_name: z.string().trim().min(1).max(100),
+  accepted_document_ids: z.array(z.string().uuid()).max(10),
+  remember_me: z.boolean().default(false),
+  turnstile_token: z.string().max(4096).optional(),
+});
+export type SignupRequest = z.infer<typeof signupSchema>;
+
+export const verifyCodeSchema = z.object({
+  csrf_token: csrf,
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+export type VerifyCodeRequest = z.infer<typeof verifyCodeSchema>;
+
+export const mfaSchema = z.object({
+  csrf_token: csrf,
+  method: z.enum(['totp', 'recovery_code']),
+  code: z.string().trim().min(6).max(64),
+});
+export type MfaRequest = z.infer<typeof mfaSchema>;
+
+export const acceptTermsSchema = z.object({
+  csrf_token: csrf,
+  document_ids: z.array(z.string().uuid()).min(1).max(10),
+});
+export type AcceptTermsRequest = z.infer<typeof acceptTermsSchema>;
+
+export const csrfOnlySchema = z.object({ csrf_token: csrf });
+export type CsrfOnlyRequest = z.infer<typeof csrfOnlySchema>;

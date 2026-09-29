@@ -46,17 +46,17 @@ export default tseslint.config(
             // follow the same hexagonal rules as the legacy top-level layers.
             {
               target: './src/contexts/*/domain/**',
-              from: ['./src/contexts/*/adapters/**', './src/contexts/*/application/**', './src/adapters', './src/infrastructure'],
+              from: ['./src/contexts/*/adapters/**', './src/contexts/*/application/**', './src/adapters/**', './src/infrastructure/**'],
               message: 'Context domain code must not import from application, adapters or infrastructure.',
             },
             {
               target: './src/contexts/*/application/**',
-              from: ['./src/contexts/*/adapters/**', './src/adapters', './src/infrastructure'],
+              from: ['./src/contexts/*/adapters/**', './src/adapters/**', './src/infrastructure/**'],
               message: 'Context application code must not import from adapters or infrastructure.',
             },
             {
               target: './src/contexts/*/ports/**',
-              from: ['./src/contexts/*/adapters/**', './src/adapters', './src/infrastructure'],
+              from: ['./src/contexts/*/adapters/**', './src/adapters/**', './src/infrastructure/**'],
               message: 'Context ports must not import from adapters or infrastructure.',
             },
           ],

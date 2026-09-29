@@ -173,7 +173,7 @@ describe('Login with MFA enabled (Priority 11)', () => {
       createMockLoginTracker(),
       createMockRateLimiter(),
       preAuthTokenStore,
-      { loginRateMax: 10, loginRateWindowMs: 900000, ipAccountRateMax: 10, ipAccountRateWindowMs: 900000, sessionTtlDays: 7, rememberMeTtlDays: 30 },
+      { loginRateMax: 10, loginRateWindowMs: 900000, ipAccountRateMax: 10, ipAccountRateWindowMs: 900000 },
       createMockRbacService(),
     );
 
@@ -210,16 +210,16 @@ describe('VerifyMfaChallengeUseCase (Priority 11)', () => {
       userRepo, mfaFactorRepo, createMockRecoveryCodeRepo(), totpService,
       createMockOtpHasher(), preAuthTokenStore, createMockCacheStore(), sessionStore,
       createMockAuditRepo(), ENCRYPTION_KEY,
-      { sessionTtlDays: 7, rememberMeTtlDays: 30 },
     );
 
     const result = await useCase.execute({
       preAuthToken: token, code: mockTotpCodeFor(secret), ipAddress: '127.0.0.1', userAgent: 'ua',
     });
 
-    expect(result.sessionId).toBeString();
-    const session = await sessionStore.findById(result.sessionId);
-    expect(session?.aal).toBe(2);
+    expect(result.sessionSecret).toBeString();
+    const validation = await sessionStore.validate(result.sessionSecret);
+    expect(validation.valid && validation.session.authentication.aal).toBe(2);
+    expect(validation.valid && validation.session.authentication.amr).toEqual(['pwd', 'otp', 'mfa']);
 
     // Single-use: the token is gone after a successful verification.
     expect(await preAuthTokenStore.get(token)).toBeNull();
@@ -235,7 +235,6 @@ describe('VerifyMfaChallengeUseCase (Priority 11)', () => {
       userRepo, createMockMfaFactorRepo(), createMockRecoveryCodeRepo(), createMockTotpService(),
       createMockOtpHasher(), preAuthTokenStore, createMockCacheStore(), createMockSessionStore(),
       createMockAuditRepo(), ENCRYPTION_KEY,
-      { sessionTtlDays: 7, rememberMeTtlDays: 30 },
     );
 
     await expect(
@@ -261,7 +260,6 @@ describe('VerifyMfaChallengeUseCase browser binding (Phase 1)', () => {
       userRepo, mfaFactorRepo, createMockRecoveryCodeRepo(), createMockTotpService(),
       createMockOtpHasher(), preAuthTokenStore, createMockCacheStore(), createMockSessionStore(),
       createMockAuditRepo(), ENCRYPTION_KEY,
-      { sessionTtlDays: 7, rememberMeTtlDays: 30 },
     );
     return { useCase, token, code: mockTotpCodeFor(secret), preAuthTokenStore };
   }
@@ -288,7 +286,10 @@ describe('VerifyMfaChallengeUseCase browser binding (Phase 1)', () => {
 });
 
 describe('requireStepUp (Priority 11)', () => {
-  const baseAuth = { userId: 'u1', email: 'a@example.com', sessionId: 's1', emailVerified: true, aal: 1 as const };
+  const baseAuth = {
+    userId: 'u1', email: 'a@example.com', emailVerified: true, sessionHandle: 'ses_1', sessionClass: 'standard' as const,
+    aal: 1 as const, acr: 'urn:aethirax:acr:aal1' as const, amr: ['pwd' as const], authTime: new Date(), sessionSecret: 'x'.repeat(43),
+  };
 
   test('throws when lastStepUpAt is null', () => {
     expect(() => requireStepUp({ ...baseAuth, lastStepUpAt: null })).toThrow();

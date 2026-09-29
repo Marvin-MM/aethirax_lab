@@ -56,8 +56,6 @@ function makeSignupUseCase(overrides: {
       signupEmailRateWindowMs: 3600000,
       signupIpEmailRateMax: 2,
       signupIpEmailRateWindowMs: 3600000,
-      sessionTtlDays: 7,
-      rememberMeTtlDays: 30,
     },
     createMockRbacService(),
   );
@@ -81,10 +79,11 @@ describe('SignupUseCase', () => {
     const result = await useCase.execute(validInput);
 
     expect(result.user.email).toBe('new@example.com');
-    expect(result.sessionId).toBeString();
+    expect(result.sessionSecret).toBeString();
     // Session IDs are 32 random bytes base64url-encoded — result is 43 chars
-    expect(result.sessionId.length).toBeGreaterThanOrEqual(40);
-    expect(result.sessionId).not.toContain(' ');
+    expect(result.sessionSecret.length).toBeGreaterThanOrEqual(40);
+    expect(result.sessionHandle.startsWith('ses_')).toBe(true);
+    expect(result.sessionSecret).not.toContain(' ');
   });
 
   it('throws on duplicate email', async () => {
@@ -159,7 +158,8 @@ describe('SignupUseCase', () => {
     const { useCase, sessionStore } = makeSignupUseCase();
     const result = await useCase.execute({ ...validInput, rememberMe: true });
 
-    const session = await sessionStore.findById(result.sessionId);
-    expect(session).not.toBeNull();
+    const validation = await sessionStore.validate(result.sessionSecret);
+    expect(validation.valid).toBe(true);
+    expect(result.sessionClass).toBe('remembered');
   });
 });

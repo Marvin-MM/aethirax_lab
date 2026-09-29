@@ -9,23 +9,18 @@ import {
   changePasswordSchema,
 } from '../schemas/index.js';
 import { successResponse } from '../middleware/error-handler.js';
-import { requireAuth, setSessionCookie, type CookieSameSite } from '../middleware/session.middleware.js';
-import { setCsrfCookie } from '../middleware/csrf.middleware.js';
+import { requireAuth } from '../middleware/session.middleware.js';
+import type { SessionCookies } from '../../../../contexts/session/adapters/http/session-cookies.js';
 import { requireStepUp } from '../middleware/step-up.middleware.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { RequestPasswordResetUseCase, ConfirmPasswordResetUseCase, ChangePasswordUseCase } from '../../../../application/use-cases/password.use-cases.js';
-import type { KeyLike } from '../../../../shared/crypto/key-ring.js';
 
 interface PasswordRoutesDeps {
   requestPasswordReset: RequestPasswordResetUseCase;
   confirmPasswordReset: ConfirmPasswordResetUseCase;
   changePassword: ChangePasswordUseCase;
   isTrustedProxy: (ip: string) => boolean;
-  cookieName: string;
-  cookieSecret: KeyLike;
-  cookieDomain: string;
-  cookieSameSite: CookieSameSite;
-  csrfSigningKey: KeyLike;
+  cookies: SessionCookies;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -74,34 +69,13 @@ export function createPasswordRoutes(deps: PasswordRoutesDeps) {
 
       const result = await deps.changePassword.execute({
         userId: authCtx.userId,
-        currentSessionId: authCtx.sessionId,
+        currentSessionHandle: authCtx.sessionHandle,
         currentPassword: parsed.current_password,
         newPassword: parsed.new_password,
         ipAddress: ip,
         userAgent,
-        revokeAllSessions: true,
       });
-
-      const secure = process.env['NODE_ENV'] !== 'development';
-      await setSessionCookie({
-        set: set as { headers: Record<string, string> },
-        cookieName: deps.cookieName,
-        sessionId: result.sessionId,
-        cookieSecret: deps.cookieSecret,
-        ttlSeconds: result.ttlSeconds,
-        domain: deps.cookieDomain,
-        secure,
-        sameSite: deps.cookieSameSite,
-      });
-      setCsrfCookie({
-        set: set as { headers: Record<string, unknown> },
-        sessionId: result.sessionId,
-        csrfSigningKey: deps.csrfSigningKey,
-        secure,
-        ttlSeconds: result.ttlSeconds,
-        domain: deps.cookieDomain,
-        sameSite: deps.cookieSameSite,
-      });
+      await deps.cookies.issue(set, result, { legacy: true });
 
       return successResponse({ message: 'Password changed successfully. Other sessions have been logged out.' });
     })
@@ -111,13 +85,12 @@ export function createPasswordRoutes(deps: PasswordRoutesDeps) {
       const body = z.object({ new_password: z.string() }).parse(ctx.body);
       const result = await deps.changePassword.setInitialPassword({
         userId: authCtx.userId,
+        currentSessionHandle: authCtx.sessionHandle,
         newPassword: body.new_password,
         ipAddress: resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy }),
         userAgent: request.headers.get('user-agent') ?? '',
       });
-      const secure = process.env['NODE_ENV'] !== 'development';
-      await setSessionCookie({ set: set as { headers: Record<string, string> }, cookieName: deps.cookieName, sessionId: result.sessionId, cookieSecret: deps.cookieSecret, ttlSeconds: result.ttlSeconds, domain: deps.cookieDomain, secure, sameSite: deps.cookieSameSite });
-      setCsrfCookie({ set: set as { headers: Record<string, unknown> }, sessionId: result.sessionId, csrfSigningKey: deps.csrfSigningKey, secure, ttlSeconds: result.ttlSeconds, domain: deps.cookieDomain, sameSite: deps.cookieSameSite });
+      await deps.cookies.issue(set, result, { legacy: true });
       return successResponse({ message: 'Local password configured. Other sessions have been logged out.' });
     });
 }

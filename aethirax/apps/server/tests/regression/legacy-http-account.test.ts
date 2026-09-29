@@ -26,11 +26,18 @@ describe('legacy email verification', () => {
     const jar = await h.newBrowser();
     const email = uniqueEmail('verify');
     await h.http('POST', '/api/v1/auth/signup', { jar, body: { email, password: STRONG_PASSWORD, first_name: 'V', last_name: 'E' } });
+    // Signup sends its own code asynchronously; wait for it so the resend
+    // below is unambiguously the newest code.
+    const signupOtp = await h.latestEmailOtp(email, 'verification_otp');
 
     const send = await h.http('POST', '/api/v1/auth/verify-email/send', { jar });
     expect(send.status).toBe(200);
 
-    const otp = await h.latestEmailOtp(email, 'verification_otp');
+    let otp = await h.latestEmailOtp(email, 'verification_otp');
+    for (let i = 0; i < 50 && otp === signupOtp; i++) {
+      await Bun.sleep(20);
+      otp = await h.latestEmailOtp(email, 'verification_otp');
+    }
     const bad = await h.http('POST', '/api/v1/auth/verify-email/confirm', { jar, body: { otp: otp === '000000' ? '111111' : '000000' } });
     expect(bad.status).toBeGreaterThanOrEqual(400);
 

@@ -154,12 +154,16 @@ export interface UserProfile {
 // Session info (safe to return to client)
 // ---------------------------------------------------------------------------
 export interface SessionInfo {
+  /** Public session handle (legacy field name). Never the cookie secret. */
   sessionId: string;
   userAgent: string;
+  /** Masked (legacy field name kept for compatibility). */
   ipAddress: string;
   maskedIp: string;
-  createdAt: string;
-  lastSeenAt: string;
-  expiresAt: string;
+  device: string;
+  sessionClass: string;
+  createdAt: Date;
+  lastSeenAt: Date;
+  expiresAt: Date;
   isCurrent: boolean;
 }

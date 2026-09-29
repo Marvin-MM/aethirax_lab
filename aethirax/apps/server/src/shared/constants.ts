@@ -50,8 +50,6 @@ export const DEFAULT_ARGON2_PARALLELISM = 4;
 // OTP attempt tracking
 // ---------------------------------------------------------------------------
 export const OTP_ATTEMPT_KEY_PREFIX = 'otp_attempts';
-export const SESSION_KEY_PREFIX = 'session';
-export const USER_SESSIONS_KEY_PREFIX = 'user_sessions';
 export const LOGIN_ATTEMPTS_KEY_PREFIX = 'login_attempts';
 export const OAUTH_STATE_KEY_PREFIX = 'oauth_state';
 export const KNOWN_IPS_KEY_PREFIX = 'known_ips';
