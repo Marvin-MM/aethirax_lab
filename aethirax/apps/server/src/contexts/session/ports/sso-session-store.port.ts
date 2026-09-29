@@ -31,6 +31,11 @@ export interface ISsoSessionStore {
    */
   touch(secretHash: string, nowMs: number, minIntervalMs: number): Promise<boolean>;
   setAuthContext(secretHash: string, auth: AuthenticationContextData): Promise<void>;
+  /**
+   * Moves a live session to a new secret hash, keeping its handle, indexes
+   * and expiry (secret rotation on privilege change). False when it is gone.
+   */
+  rekey(oldSecretHash: string, newSecretHash: string): Promise<boolean>;
   /** Removes the session; returns its user id, or null when it did not exist. */
   revoke(handle: string): Promise<string | null>;
   /** Removes every session of the user; returns the revoked handles. */

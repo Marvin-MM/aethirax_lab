@@ -21,6 +21,7 @@ import type { ZodType } from 'zod';
 import {
   acceptTermsSchema,
   csrfOnlySchema,
+  logoutConfirmSchema,
   mfaSchema,
   passwordLoginSchema,
   signupSchema,
@@ -40,6 +41,8 @@ import type { ValidateSessionCookieUseCase } from '../../../../application/use-c
 import type { InteractionService } from '../../application/interaction.service.js';
 import type { FlowOutcome, RequestContext, SignInFlow } from '../../application/sign-in-flow.js';
 import type { InteractionState } from '../../domain/interaction.js';
+import type { LogoutService } from '../../application/logout.service.js';
+import type { IClientRepository } from '../../ports/oidc.ports.js';
 
 export const TRUSTED_CLIENT_IP_HEADER = 'x-aethirax-client-ip';
 export const TRUSTED_USER_AGENT_HEADER = 'x-aethirax-user-agent';
@@ -52,6 +55,8 @@ export interface InteractionApiDeps {
   cookies: SessionCookies;
   validateCookie: ValidateSessionCookieUseCase;
   interactionTtlSeconds: number;
+  logout: LogoutService;
+  clients: IClientRepository;
 }
 
 type Ctx = { request: Request; set: { headers: Record<string, unknown>; status?: number | string }; body: unknown; params: Record<string, string> };
@@ -99,13 +104,23 @@ export function createInteractionApi(deps: InteractionApiDeps) {
   async function respond(ctx: Ctx, state: InteractionState, outcome: FlowOutcome): Promise<InteractionResponse> {
     if (outcome.kind === 'complete') {
       await cookies.issue(ctx.set, outcome.session, { legacy: false });
-      setBindingCookie(ctx, '', 0);
     }
+    // A redirect ends the interaction (completion, or an OAuth error to the client).
+    if (outcome.step.type === 'redirect') setBindingCookie(ctx, '', 0);
     return view(state, outcome.step);
   }
 
-  function view(state: InteractionState, step: InteractionStep): InteractionResponse {
-    return { interaction_id: state.id, step, csrf_token: interactions.csrfToken(state), client: null };
+  async function view(state: InteractionState, step: InteractionStep): Promise<InteractionResponse> {
+    const client = state.clientId ? await deps.clients.findByClientId(state.clientId) : null;
+    return {
+      interaction_id: state.id,
+      step,
+      csrf_token: interactions.csrfToken(state),
+      client: client ? {
+        client_id: client.clientId,
+        branding: client.branding ?? { display_name: client.name, logo_url: null, primary_color: null, accent_color: null },
+      } : null,
+    };
   }
 
   async function withInteraction(ctx: Ctx, schema: ZodType<{ csrf_token: string }> | null, run: (state: InteractionState, rc: RequestContext) => Promise<FlowOutcome>): Promise<InteractionResponse> {
@@ -137,10 +152,25 @@ export function createInteractionApi(deps: InteractionApiDeps) {
       .get('/interactions/:id', async (raw) => {
         const ctx = raw as unknown as Ctx;
         const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        if (state.purpose === 'logout') {
+          const client = await deps.logout.clientFor(state);
+          return view(state, { type: 'show_logout_confirmation', client_name: client ? (client.branding?.display_name ?? client.name) : null });
+        }
         const rc = await context(ctx);
-        const step = await signIn.nextStep(state, rc);
-        await interactions.save(state);
-        return view(state, step ?? { type: 'redirect', location: '' });
+        // Re-evaluates the flow (a step may have been completed elsewhere, e.g.
+        // the e-mail verified in another tab) and completes it when possible.
+        return respond(ctx, state, await signIn.advance(state, rc));
+      })
+      .post('/interactions/:id/logout', async (raw) => {
+        const ctx = raw as unknown as Ctx;
+        const input = parse(logoutConfirmSchema, ctx.body);
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        interactions.assertCsrf(state, input.csrf_token);
+        const rc = await context(ctx);
+        const location = await deps.logout.confirm(state, input.all_apps, rc);
+        cookies.clearAll(ctx.set);
+        setBindingCookie(ctx, '', 0);
+        return view(state, { type: 'redirect', location });
       })
       .post('/interactions/:id/login/password', (raw) => {
         const ctx = raw as unknown as Ctx;

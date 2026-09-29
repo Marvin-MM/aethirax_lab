@@ -3,6 +3,7 @@
  * All templates use inline CSS for email client compatibility.
  * Each template has HTML + plain text versions.
  */
+import { escapeHtml } from '../../../../shared/utils/html.js';
 
 const BRAND_COLOR = '#6366f1';
 const BRAND_NAME = process.env['EMAIL_FROM_NAME'] ?? 'Aethirax';
@@ -26,15 +27,7 @@ const BASE_STYLES = `
   .security-info strong { color: #374151; }
 `;
 
-/** Escapes text for safe interpolation into HTML element content and attribute values. */
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+export { escapeHtml };
 
 function wrapHtml(content: string): string {
   return `<!DOCTYPE html>

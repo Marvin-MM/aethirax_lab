@@ -42,6 +42,15 @@ redis.call('ZADD', ARGV[3] .. 'user_sessions:' .. f[4], ie, f[5])
 return 2
 `;
 
+// KEYS[1]=old sess key, KEYS[2]=new sess key; ARGV[1]=key prefix, ARGV[2]=new secret hash
+const REKEY_SCRIPT = `
+local h = redis.call('HGET', KEYS[1], 'h')
+if not h then return 0 end
+redis.call('RENAME', KEYS[1], KEYS[2])
+redis.call('SET', ARGV[1] .. 'sess_h:' .. h, ARGV[2], 'KEEPTTL')
+return 1
+`;
+
 export class RedisSsoSessionStore implements ISsoSessionStore {
   /** `keyPrefix` must match the client's ioredis keyPrefix (Lua builds two derived keys). */
   constructor(private readonly redis: Redis, private readonly keyPrefix: string) {}
@@ -94,6 +103,11 @@ export class RedisSsoSessionStore implements ISsoSessionStore {
     if (await this.redis.exists(sessKey(secretHash))) {
       await this.redis.hset(sessKey(secretHash), 'a', JSON.stringify(auth));
     }
+  }
+
+  async rekey(oldSecretHash: string, newSecretHash: string): Promise<boolean> {
+    const result = (await this.redis.eval(REKEY_SCRIPT, 2, sessKey(oldSecretHash), sessKey(newSecretHash), this.keyPrefix, newSecretHash)) as number;
+    return result === 1;
   }
 
   async revoke(handle: string): Promise<string | null> {

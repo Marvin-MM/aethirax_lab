@@ -158,6 +158,7 @@ export async function startHarness(): Promise<Harness> {
     oauthProviderFactory: stubOAuthProviderFactory,
   });
   await container.rbacService.seedAndReconcile();
+  await container.oidc.signingKeys.ensureActiveKey();
 
   const app = createHttpServer(env, container);
   app.listen({ port: 0, hostname: '127.0.0.1' });
@@ -258,7 +259,7 @@ export async function startHarness(): Promise<Harness> {
 
     async latestEmailOtp(to, template) {
       for (let attempt = 0; attempt < 50; attempt++) {
-        const row = await prisma.emailOutbox.findFirst({
+        const row = await prisma.outboxEvent.findFirst({
           where: { to_address: to, ...(template && { template }) },
           orderBy: { created_at: 'desc' },
         });

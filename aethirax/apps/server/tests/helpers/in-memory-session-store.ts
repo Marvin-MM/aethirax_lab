@@ -50,6 +50,15 @@ export class InMemorySsoSessionStore implements ISsoSessionStore {
     if (state) state.auth = structuredClone(auth);
   }
 
+  async rekey(oldSecretHash: string, newSecretHash: string): Promise<boolean> {
+    const state = this.sessions.get(oldSecretHash);
+    if (!state) return false;
+    this.sessions.delete(oldSecretHash);
+    this.sessions.set(newSecretHash, state);
+    this.handles.set(state.core.handle, newSecretHash);
+    return true;
+  }
+
   async revoke(handle: string): Promise<string | null> {
     const secretHash = this.handles.get(handle);
     if (!secretHash) return null;

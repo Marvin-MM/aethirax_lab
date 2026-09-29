@@ -121,3 +121,10 @@ export type AcceptTermsRequest = z.infer<typeof acceptTermsSchema>;
 
 export const csrfOnlySchema = z.object({ csrf_token: csrf });
 export type CsrfOnlyRequest = z.infer<typeof csrfOnlySchema>;
+
+export const logoutConfirmSchema = z.object({
+  csrf_token: csrf,
+  /** "Sign out of all apps": revoke every grant under the session, not just the initiating client's. */
+  all_apps: z.boolean().default(false),
+});
+export type LogoutConfirmRequest = z.infer<typeof logoutConfirmSchema>;

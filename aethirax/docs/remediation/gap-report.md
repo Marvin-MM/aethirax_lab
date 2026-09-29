@@ -143,10 +143,29 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Session records: device info, coarse geo (optional GeoIP), masked IP in output, acr/amr/auth_time/last_step_up_at | present | `domain/device.ts`, `adapters/device-parser.ts`, `adapters/geoip.ts` |
 | Session rotation after login (prior session revoked) and after sensitive changes (class + evidence carried) | present | `SessionService.issue(replaceSecret)`, `rotateAfterSensitiveChange` |
 | Pre-remediation session records migrated on use (transition window, flag-gated) | present | `SessionService.migrateLegacyRecord`, `SESSION_LEGACY_RECORD_MIGRATION` |
-| Cross-site top-level GET to `/oauth/authorize` carries the session cookie | partial | cookie attributes proven (Lax, no Domain); authorize-endpoint test in Phase 4 |
+| Cross-site top-level GET to `/oauth/authorize` carries the session cookie | present | cookie attributes (Lax, no Domain) + `phase4-oidc.test.ts` (`Sec-Fetch-Site: cross-site` + `prompt=none` returns a code) |
 
 ### 2.4 Phase 4: OIDC provider (§8)
-All missing: library gate/ADR, discovery, JWKS, authorize, token, userinfo, revoke, introspect, end_session, client registry tables, codes, ES256 tokens, refresh families with reuse detection and grace window, signing-key lifecycle, step-up via `acr_values`/`max_age`, back-channel logout token, native-client rules.
+| Requirement | Status | Where |
+|---|---|---|
+| Library gate with ADR (oidc-provider evaluated, failed grace-window + SSO-session criteria → `jose`; conformance suite is a hard release gate) | present | `docs/adr/0005-oidc-implementation.md` |
+| Client registry: clients, ≤2 active keyed-HMAC secrets, exact redirect / post-logout / return-URL tables, `require_dpop`, extensible auth method | present | migration `20260930010000_p4_oidc_provider`, `contexts/oidc/domain/client.ts`, `application/client-registration.service.ts` |
+| Discovery (both well-knowns), `/jwks.json` with `Cache-Control: public, max-age` | present | `contexts/oidc/adapters/http/oidc-routes.ts` |
+| Authorize: code + query only, PKCE S256 required, state + nonce required, prompt none/login, max_age, acr_values, login_hint, ui_locales, id_token_hint, resource; error page (never a redirect) for unknown client / redirect URI; `iss` response parameter (RFC 9207) | present | `domain/authorization-request.ts`, `application/authorization.service.ts`, `adapters/http/error-page.ts` |
+| Implicit first-party grant (no consent screen); "new app authorized" notification on the first grant for a client | present | `AuthorizationService.issueCode` |
+| Codes: 256-bit, hashed in Redis, 60 s, GETDEL single use, bound to client/redirect/PKCE/nonce/sid/acr/amr/auth_time/scopes/resource; replay revokes the grant | present | `adapters/persistence/redis-oidc.stores.ts`, `application/token.service.ts` |
+| Access tokens RFC 9068 `at+jwt` (ES256, one audience, no tenant claim, ≥5 min); ID tokens with sid/acr/amr/auth_time/nonce/at_hash + scope claims | present | `application/token-issuer.ts` |
+| Refresh: rotation under `FOR UPDATE`, 10 s grace window replays the already-issued successor (encrypted cache), reuse → family + grant revoked, critical audit, user notified, back-channel logout; user status re-checked; lifetimes per client type | present | `PrismaRefreshTokenRepository.rotate`, `TokenService.refresh` |
+| Client auth `client_secret_basic` (constant time) or `none`; `client_secret_post`/assertions rejected | present | `application/client-authenticator.ts` |
+| Userinfo; introspection (owner/audience only; denylist, grant and user status); revocation (refresh → family, access → `jti` denylist) | present | `application/token-query.service.ts` |
+| Signing keys: next → active → retiring → retired, encrypted at rest (KMS-ready port), advisory-locked bootstrap, emergency rotation, retirement job | present | `application/signing-key.service.ts`, `adapters/security/local-key-encryption.ts`, `main.ts` |
+| Step-up via `acr_values`/`max_age`: AAL1 session stepped up in place (same `sid`, secret rotated); no factor → `unmet_authentication_requirements` | present | `SignInFlow.reauthenticateExisting`, `SessionService.reauthenticate` |
+| RP-initiated logout: exact post-logout match, `id_token_hint` proof or hosted confirmation, initiating-client vs all-apps revocation | present | `application/logout.service.ts`, Interaction API `POST /interactions/:id/logout` |
+| Back-channel logout token (`logout+jwt`, no nonce) enqueued in the outbox, encrypted at rest | present (delivery worker: Phase 8) | `application/grant-revocation.service.ts` |
+| SSO session revocation (any reason) revokes the grants created under it | present | `infrastructure/wiring/oidc.ts` (session hook) |
+| Native clients: loopback port may vary, reverse-domain private-use schemes, public client + PKCE + rotation; nullable `cnf` | present | `domain/client.ts` |
+| Dev clients seed (confidential mock web + native loopback) | present | `scripts/seed-dev-clients.ts` (`bun run db:seed:clients`) |
+| §8.13 test list | present | `tests/integration/phase4-oidc.test.ts`, `tests/unit/contexts/oidc-domain.test.ts` |
 
 ### 2.5 Phase 5: passkeys (§9)
 Missing (only a `webauthn` enum value and a JSON column were scaffolded).
@@ -196,6 +215,8 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 | R15 | Medium | Legacy shared-domain cookie (`COOKIE_DOMAIN`) remains necessary for existing consumers | D11/§7.3 vs D12 | Keep for the legacy direct-auth API only (flagged, metered, deprecated); hosted flows use `__Host-` cookies |
 | R16 | Low | Pre-auth MFA token bound only to the user | §5 | **Fixed in Phase 1** |
 | R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | Phase 6 (full notification set with report codes) |
+| R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
+| R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
 ---
 
@@ -209,10 +230,10 @@ The user confirmed that no production users exist. The migration history was the
 | 1 | `20260929010000_p1_baseline_hardening`: drop `audit_logs.user_id` FK; `email_outbox.lease_id` | none |
 | 2 | `20260929020000_p2_identity_legal`: users lifecycle columns (`status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`, `password_requires_second_factor`, `password_changed_at`); `user_recovery_emails`, `legal_documents`, `terms_acceptances` (append-only); `audit_logs.event_type` converted in place to VARCHAR | none |
 | 3 | none (Redis-only session model; keys `sess:{sha256}`, `sess_h:{handle}`) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
-| 4 | OAuth client registry, grants, refresh tokens, signing keys | none |
+| 4 | `20260930010000_p4_oidc_provider`: OAuth client registry, grants, refresh tokens, signing keys; `email_outbox` renamed in place to `outbox_events` (`kind`, `event_id`, `dead_letter`) | none |
 | 5 | `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` | none |
 | 6 | `account_recovery_requests`, `security_reports`, `security_report_codes`, `email_change_history` | none |
-| 8 | `email_outbox` → `outbox_events` (kind), `webhook_subscriptions`, `webhook_deliveries` | none |
+| 8 | `webhook_subscriptions`, `webhook_deliveries` (the outbox was generalised in Phase 4) | none |
 | 10 | `idempotency_keys`, `kill_switches`, audit `seq`/`prev_hash`/`entry_hash` | none |
 
 The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=true`) until consumers migrate using the integration guide (§15.1 item 12).
@@ -226,6 +247,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 4 | OIDC provider on `jose` (ADR 0005): discovery, JWKS, authorize, token (code + refresh rotation/grace/reuse), userinfo, introspection, revocation, RP-initiated logout with hosted confirmation, back-channel logout tokens via the generalised outbox, signing-key lifecycle, client registration + dev seed. SSO session revocation now cascades to OIDC grants. A same-user re-authentication (step-up, prompt=login, max_age) keeps the session handle and rotates the cookie secret. No legacy contract changes |
 | 2026-09-30 | 3 | Session v2 (secret/handle split, classes, `__Host-` Lax cookies, device/geo, rotation, legacy record migration), interactions bound to the browser, private Interaction API with the hosted sign-in state machine, shared PasswordAuthenticator/SecondFactorVerifier, legacy API deprecation headers + usage metering + `LEGACY_DIRECT_AUTH_API_ENABLED`. Legacy contract notes: `GET /sessions` now returns public handles and masked IPs; legacy session cookies are browser-session cookies unless "remember me" |
 | 2026-09-29 | 2 | Identity/credential model: assurance (acr/amr) domain, second-factor-aware password policy, recovery e-mail, legal documents, provider registry, staff-admin flag, security-notification foundation. Migration drift check added (`bun run db:check-drift`) |
 | 2026-09-29 | 1 | Baseline gaps closed (see §2.1). Intentional legacy contract changes: `BatchGetUsers` rejects >100 ids (`INVALID_ARGUMENT`); the legacy MFA step now requires the browser-binding cookie set by `/login`; with mTLS enabled, gRPC scopes are default-deny (configure `GRPC_METHOD_SCOPES_JSON`); all Redis keys are prefixed `aethirax:` |

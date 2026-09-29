@@ -67,6 +67,15 @@ async function bootstrap() {
   });
   logger.info({ promoted: staffAdmins }, '[Bootstrap] Staff administrators reconciled');
 
+  // OIDC: an active signing key must exist before the first token is issued
+  // (created under an advisory lock, so concurrent replicas agree).
+  await container.oidc.signingKeys.ensureActiveKey();
+  // Retiring keys become `retired` once every token they signed has expired.
+  const keyRetirementTimer = setInterval(() => {
+    container.oidc.signingKeys.retireExpired().catch((err: unknown) => logger.error({ err }, '[OIDC] signing key retirement failed'));
+  }, 15 * 60 * 1000);
+  keyRetirementTimer.unref();
+
   // Start background jobs
   const prisma = getPrismaClient();
   const outboxPayloadKeyRing = resolveKeyRing({

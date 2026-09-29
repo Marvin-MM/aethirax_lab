@@ -216,7 +216,7 @@ describe('hosted signup is enumeration-safe', () => {
     const dup = await post(jar2, ix2, '/signup', { email: existing, password: STRONG_PASSWORD, first_name: 'D', last_name: 'U', accepted_document_ids: accepted });
     expect(dup.status).toBe(created.status);
     expect((dup.body as InteractionResponse).step.type).toBe('show_verify_email');
-    const notices = await getPrismaClient().emailOutbox.findMany({ where: { to_address: existing, template: 'security_notification' } });
+    const notices = await getPrismaClient().outboxEvent.findMany({ where: { to_address: existing, template: 'security_notification' } });
     expect(notices.some((n) => (n.payload as { type?: string }).type === 'signup_attempt_existing_account')).toBe(true);
   });
 });

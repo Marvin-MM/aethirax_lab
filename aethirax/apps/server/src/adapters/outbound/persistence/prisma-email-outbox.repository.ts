@@ -17,7 +17,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
   constructor(private readonly prisma: PrismaClientType) {}
 
   async enqueue(input: EnqueueEmailInput): Promise<void> {
-    await this.prisma.emailOutbox.create({
+    await this.prisma.outboxEvent.create({
       data: {
         id: crypto.randomUUID(),
         to_address: input.toAddress,
@@ -53,9 +53,10 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
         }>
       >`
         SELECT id, to_address, template, payload, status, attempts, idempotency_key, last_error, available_at, created_at, sent_at, locked_at, lease_id, provider_message_id
-        FROM email_outbox
-        WHERE (status = 'pending' AND available_at <= NOW())
-           OR (status = 'processing' AND locked_at < NOW() - INTERVAL '10 minutes')
+        FROM outbox_events
+        WHERE kind = 'email'
+          AND ((status = 'pending' AND available_at <= NOW())
+            OR (status = 'processing' AND locked_at < NOW() - INTERVAL '10 minutes'))
         ORDER BY available_at ASC
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED
@@ -68,7 +69,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
       // outcome written by the new owner.
       const leaseId = crypto.randomUUID();
       const lockedAt = new Date();
-      await tx.emailOutbox.updateMany({
+      await tx.outboxEvent.updateMany({
         where: { id: { in: rows.map((r) => r.id) } },
         data: { status: 'processing', locked_at: lockedAt, lease_id: leaseId },
       });
@@ -78,7 +79,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
   }
 
   async markSent(id: string, leaseId: string, redactedPayload: Record<string, unknown>, providerMessageId: string): Promise<boolean> {
-    const { count } = await this.prisma.emailOutbox.updateMany({
+    const { count } = await this.prisma.outboxEvent.updateMany({
       where: { id, lease_id: leaseId, status: 'processing' },
       data: { status: 'sent', sent_at: new Date(), locked_at: null, lease_id: null, provider_message_id: providerMessageId, payload: redactedPayload as never },
     });
@@ -86,7 +87,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
   }
 
   async markFailedExpired(id: string, leaseId: string, error: string, redactedPayload: Record<string, unknown>): Promise<boolean> {
-    const { count } = await this.prisma.emailOutbox.updateMany({
+    const { count } = await this.prisma.outboxEvent.updateMany({
       where: { id, lease_id: leaseId, status: 'processing' },
       data: {
         status: 'failed',
@@ -106,7 +107,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
     nextAvailableAt: Date | null,
     redactedPayload?: Record<string, unknown>,
   ): Promise<boolean> {
-    const { count } = await this.prisma.emailOutbox.updateMany({
+    const { count } = await this.prisma.outboxEvent.updateMany({
       where: { id, lease_id: leaseId, status: 'processing' },
       data: {
         attempts: { increment: 1 },
@@ -124,13 +125,13 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
   async getDeliveryStats(): Promise<{ pendingSecurityEmails: number; failedSecurityEmails: number; stuckSecurityEmails: number }> {
     const securityTemplates = ['verification_otp', 'password_reset_otp'];
     const [pendingSecurityEmails, failedSecurityEmails, stuckSecurityEmails] = await Promise.all([
-      this.prisma.emailOutbox.count({
+      this.prisma.outboxEvent.count({
         where: { template: { in: securityTemplates }, status: { in: ['pending', 'processing'] as never } },
       }),
-      this.prisma.emailOutbox.count({
+      this.prisma.outboxEvent.count({
         where: { template: { in: securityTemplates }, status: 'failed' as never },
       }),
-      this.prisma.emailOutbox.count({
+      this.prisma.outboxEvent.count({
         where: { template: { in: securityTemplates }, status: 'processing' as never, locked_at: { lt: new Date(Date.now() - 10 * 60 * 1000) } },
       }),
     ]);

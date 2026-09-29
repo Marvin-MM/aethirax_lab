@@ -158,6 +158,27 @@ const envSchema = z.object({
   WEB_APP_IDENTITY: z.string().min(1).default('web'),
   INTERACTION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
 
+  // ---- OIDC provider (§8) --------------------------------------------------------
+  // Key-encryption key for signing keys at rest (AES-256-GCM, 64 hex chars).
+  // A JSON key ring (SIGNING_KEY_ENCRYPTION_KEY_RING) allows KEK rotation;
+  // the interface is KMS-ready.
+  SIGNING_KEY_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'SIGNING_KEY_ENCRYPTION_KEY must be 64 hex characters (32 bytes)'),
+  SIGNING_KEY_ENCRYPTION_KEY_ID: z.string().min(1).max(50).default('kek-1'),
+  SIGNING_KEY_ENCRYPTION_KEY_RING: z.string().optional(),
+  // Keyed hash (HMAC-SHA256) for client secrets: they are 256-bit random, so
+  // a keyed hash is appropriate and keeps /oauth/token fast.
+  CLIENT_SECRET_HMAC_KEY: z.string().min(32, 'CLIENT_SECRET_HMAC_KEY must be at least 32 characters'),
+  CLIENT_SECRET_HMAC_KEY_RING: z.string().optional(),
+  // Resource indicator (RFC 8707) identifying the Account API.
+  ACCOUNT_API_RESOURCE: z.string().url().optional(),
+  JWKS_CACHE_MAX_AGE: z.coerce.number().int().min(60).max(86400).default(3600),
+  ACCESS_TOKEN_DEFAULT_TTL: z.coerce.number().int().min(300).max(3600).default(900),
+  ID_TOKEN_TTL: z.coerce.number().int().min(60).max(3600).default(600),
+  AUTHORIZATION_CODE_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  REFRESH_GRACE_SECONDS: z.coerce.number().int().min(0).max(60).default(10),
+  // Retiring keys stay published until every token they signed has expired.
+  SIGNING_KEY_RETIRE_MARGIN_SECONDS: z.coerce.number().int().min(0).default(3600),
+
   // ---- Argon2 ---------------------------------------------------------------
   ARGON2_MEMORY_COST: z.preprocess((v) => Number(v ?? 65536), z.number().min(8192)),
   ARGON2_TIME_COST: z.preprocess((v) => Number(v ?? 3), z.number().min(1)),

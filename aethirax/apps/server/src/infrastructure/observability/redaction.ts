@@ -16,6 +16,7 @@ const SENSITIVE_KEYS = new Set(
     'password', 'passwordHash', 'currentPassword', 'newPassword', 'oldPassword',
     // tokens and codes
     'token', 'accessToken', 'refreshToken', 'idToken', 'logoutToken', 'preAuthToken', 'bearer',
+    'idTokenHint', 'logoutTokenEncrypted', 'clientAssertion',
     'otp', 'otpHash', 'otpEncrypted', 'mfaCode', 'totp', 'totpCode', 'verificationCode',
     'recoveryCode', 'recoveryCodes', 'codeHash', 'authorizationCode', 'codeVerifier',
     'reportCode', 'cancelCode', 'cancellationCode', 'revertCode',

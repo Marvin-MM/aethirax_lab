@@ -19,7 +19,7 @@ afterAll(async () => {
 });
 
 async function securityNotifications(to: string, type: string): Promise<number> {
-  const rows = await getPrismaClient().emailOutbox.findMany({ where: { to_address: to, template: 'security_notification' } });
+  const rows = await getPrismaClient().outboxEvent.findMany({ where: { to_address: to, template: 'security_notification' } });
   return rows.filter((r) => (r.payload as { type?: string }).type === type).length;
 }
 

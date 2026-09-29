@@ -46,7 +46,7 @@ describe('email outbox lease ownership and terminal redaction', () => {
     expect(first?.leaseId).toBeString();
 
     // Simulate the stale-lease reclaim: the row looks abandoned for >10 min.
-    await prisma.emailOutbox.update({ where: { id: first!.id }, data: { locked_at: new Date(Date.now() - 11 * 60_000) } });
+    await prisma.outboxEvent.update({ where: { id: first!.id }, data: { locked_at: new Date(Date.now() - 11 * 60_000) } });
     const [second] = (await repo.claimBatch(50)).filter((r) => r.toAddress === to);
     expect(second?.id).toBe(first!.id);
     expect(second?.leaseId).not.toBe(first!.leaseId);
@@ -54,7 +54,7 @@ describe('email outbox lease ownership and terminal redaction', () => {
     // The original worker finishes late: its write must be rejected.
     expect(await repo.markSent(first!.id, first!.leaseId!, {}, 'late-provider-id')).toBe(false);
     expect(await repo.markSent(second!.id, second!.leaseId!, {}, 'owner-provider-id')).toBe(true);
-    const row = await prisma.emailOutbox.findUniqueOrThrow({ where: { id: first!.id } });
+    const row = await prisma.outboxEvent.findUniqueOrThrow({ where: { id: first!.id } });
     expect(row.provider_message_id).toBe('owner-provider-id');
   });
 
@@ -65,7 +65,7 @@ describe('email outbox lease ownership and terminal redaction', () => {
     await repo.enqueue({ toAddress: to, template: 'verification_otp', payload: { otpEncrypted: { encrypted: true, kid: 'v1', ciphertext: 'secret-ciphertext' }, ipAddress: '127.0.0.1' } });
     const [row] = (await repo.claimBatch(50)).filter((r) => r.toAddress === to);
     await repo.markFailedOrRetry(row!.id, row!.leaseId!, 'provider rejected', null, { otpEncrypted: '[REDACTED]', ipAddress: '127.0.0.1' });
-    const stored = await prisma.emailOutbox.findUniqueOrThrow({ where: { id: row!.id } });
+    const stored = await prisma.outboxEvent.findUniqueOrThrow({ where: { id: row!.id } });
     expect(stored.status).toBe('failed');
     expect(JSON.stringify(stored.payload)).not.toContain('secret-ciphertext');
   });

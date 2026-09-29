@@ -27,6 +27,7 @@ export interface StartInteractionInput {
   requirements?: Partial<InteractionRequirements>;
   sessionHandle?: string | null;
   subject?: { userId: string; email: string } | null;
+  inheritedFactors?: InteractionState['inheritedFactors'];
 }
 
 export class InteractionService {
@@ -52,6 +53,7 @@ export class InteractionService {
       rememberMe: false,
       subject: input.subject ?? null,
       factors: [],
+      inheritedFactors: input.inheritedFactors ?? [],
       sessionHandle: input.sessionHandle ?? null,
       emailCodeSent: false,
     };

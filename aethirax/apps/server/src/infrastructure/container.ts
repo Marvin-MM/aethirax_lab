@@ -77,6 +77,7 @@ import { SecondFactorVerifier } from '../contexts/credential/application/second-
 import { InteractionService } from '../contexts/oidc/application/interaction.service.js';
 import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
 import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
+import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import type Redis from 'ioredis';
 
 export interface Container {
@@ -125,6 +126,8 @@ export interface Container {
   passwordAuthenticator: PasswordAuthenticator;
   secondFactorVerifier: SecondFactorVerifier;
   internalApiKeyRing: KeyLike;
+  // Phase 4: OIDC provider
+  oidc: OidcServices;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -450,6 +453,17 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     publicOrigin: env.PUBLIC_ORIGIN,
     signupEnabled: async () => true,
   });
+  const oidc = wireOidc({
+    env, prisma, redis, redisExec,
+    users: userRepo,
+    audit: auditRepo,
+    notifier: securityNotifier,
+    sessions: sessionService,
+    interactions: interactionService,
+    signIn: signInFlow,
+    outboxPayloadKey: outboxPayloadKeyRing,
+  });
+
   const internalApiKeyRing = resolveKeyRing({
     ringJson: env.INTERNAL_API_KEY_RING,
     currentSecret: env.INTERNAL_API_SECRET,
@@ -482,5 +496,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     verifyMfaChallengeUseCase, stepUpUseCase,
     recoveryEmailService, legalService, securityNotifier, socialProviders, secondFactorInventory, staffAdminRepo,
     interactionService, signInFlow, passwordAuthenticator, secondFactorVerifier, internalApiKeyRing,
+    oidc,
   };
 }

@@ -22,7 +22,7 @@
  */
 import type { IAuditLogRepository, IPasswordHasher, IUserRepository, IAuditSubjectMapRepository, IBreachChecker, IRecoveryCodeRepository } from '../../../ports/outbound/index.js';
 import type { InteractionState } from '../domain/interaction.js';
-import { hasPrimaryFactor, hasSecondFactor } from '../domain/interaction.js';
+import { effectiveFactors, hasPrimaryFactor, hasSecondFactor } from '../domain/interaction.js';
 import type { InteractionService } from './interaction.service.js';
 import type { PasswordAuthenticator } from '../../credential/application/password-authenticator.js';
 import type { SecondFactorVerifier } from '../../credential/application/second-factor-verifier.js';
@@ -54,11 +54,16 @@ export type FlowOutcome =
   | { kind: 'step'; step: InteractionStep }
   | { kind: 'complete'; step: InteractionStep; session: RotatedSession };
 
-/** Completes a finished interaction (standalone sign-in, or an OIDC authorization in Phase 4). */
-export type CompletionHandler = (state: InteractionState, session: RotatedSession & { userId: string }) => Promise<string>;
+/** OIDC authorization hooks for `authorize` interactions (installed by the container). */
+export interface AuthorizationCompletion {
+  /** Issues the authorization code; returns the client redirect. */
+  complete(state: InteractionState, sessionHandle: string): Promise<string>;
+  /** Client redirect carrying an OAuth error, when the request cannot be satisfied. */
+  errorRedirect(state: InteractionState, error: string, description: string): string | null;
+}
 
 export class SignInFlow {
-  private completion: CompletionHandler;
+  private authorization: AuthorizationCompletion | null = null;
 
   constructor(
     private readonly deps: {
@@ -81,13 +86,10 @@ export class SignInFlow {
       publicOrigin: string;
       signupEnabled: () => Promise<boolean>;
     },
-  ) {
-    this.completion = async (state) => this.standaloneTarget(state);
-  }
+  ) {}
 
-  /** Phase 4 installs the OIDC authorization completion here. */
-  setCompletionHandler(handler: CompletionHandler): void {
-    this.completion = handler;
+  setAuthorizationCompletion(handler: AuthorizationCompletion): void {
+    this.authorization = handler;
   }
 
   // ---------------------------------------------------------------------------
@@ -138,6 +140,7 @@ export class SignInFlow {
       });
       state.subject = null;
       state.factors = [];
+      state.inheritedFactors = [];
       state.emailCodeSent = true;
       await this.deps.interactions.save(state);
       return { kind: 'step', step: { type: 'show_verify_email', masked_email: maskEmail(email.value) } };
@@ -169,7 +172,7 @@ export class SignInFlow {
   }
 
   async verifyEmail(state: InteractionState, code: string, ctx: RequestContext): Promise<FlowOutcome> {
-    if (!state.subject || !hasPrimaryFactor(state.factors)) {
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) {
       // Generic: the same failure a wrong code produces.
       throw new OtpError('Invalid verification code.', 'OTP_INVALID');
     }
@@ -178,7 +181,7 @@ export class SignInFlow {
   }
 
   async secondFactor(state: InteractionState, input: { method: 'totp' | 'recovery_code'; code: string }, ctx: RequestContext): Promise<FlowOutcome> {
-    if (!state.subject || !hasPrimaryFactor(state.factors)) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
     const verified = await this.deps.secondFactors.verify(state.subject.userId, input.code, 'signin', input.method);
     if (!verified) throw new OtpError('Invalid authentication code.', 'OTP_INVALID');
     state.factors.push({ method: verified });
@@ -191,14 +194,26 @@ export class SignInFlow {
   }
 
   async acceptTerms(state: InteractionState, documentIds: string[], ctx: RequestContext): Promise<FlowOutcome> {
-    if (!state.subject || !hasPrimaryFactor(state.factors)) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
     await this.deps.legal.accept(state.subject.userId, documentIds, ctx);
     return this.advance(state, ctx);
   }
 
   /** Re-evaluates the interaction and either returns the next step or completes it. */
   async advance(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
-    const step = await this.nextStep(state, ctx);
+    let step: InteractionStep | null;
+    try {
+      step = await this.nextStep(state, ctx);
+    } catch (err) {
+      // An authorization that can never be satisfied goes back to the client
+      // as an OAuth error (e.g. acr_values=aal2 without an enrolled factor).
+      const location = err instanceof AuthError && err.code === 'UNMET_AUTHENTICATION_REQUIREMENTS' && state.purpose === 'authorize'
+        ? this.authorization?.errorRedirect(state, 'unmet_authentication_requirements', 'The requested authentication level cannot be met for this account.')
+        : null;
+      if (!location) throw err;
+      await this.deps.interactions.finish(state.id);
+      return { kind: 'step', step: { type: 'redirect', location } };
+    }
     if (step) {
       await this.deps.interactions.save(state);
       return { kind: 'step', step };
@@ -208,7 +223,7 @@ export class SignInFlow {
 
   /** The step the user must perform next, or null when the interaction can complete. */
   async nextStep(state: InteractionState, ctx: RequestContext): Promise<InteractionStep | null> {
-    if (!state.subject || !hasPrimaryFactor(state.factors)) return this.loginStep(state);
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) return this.loginStep(state);
 
     const user = await this.deps.users.findById(state.subject.userId);
     if (!user || !user.isActive) throw new InvalidCredentialsError();
@@ -224,8 +239,9 @@ export class SignInFlow {
     const methods = await this.secondFactorMethods(user.id);
     const aal2Requested = state.requirements.acr === ACR_AAL2 || state.purpose === 'admin_sign_in';
     const secondFactorNeeded = methods.length > 0 || aal2Requested;
-    const uvPasskey = state.factors.some((f) => f.method === 'passkey' && f.userVerified);
-    if (secondFactorNeeded && !hasSecondFactor(state.factors) && !uvPasskey) {
+    const proven = effectiveFactors(state);
+    const uvPasskey = proven.some((f) => f.method === 'passkey' && f.userVerified);
+    if (secondFactorNeeded && !hasSecondFactor(proven) && !uvPasskey) {
       if (methods.length === 0) {
         throw new AuthError('This account has no second factor, which this sign-in requires.', 'UNMET_AUTHENTICATION_REQUIREMENTS', 403);
       }
@@ -245,7 +261,7 @@ export class SignInFlow {
     const subject = state.subject!;
     const user = await this.deps.users.findById(subject.userId);
     if (!user) throw new InvalidCredentialsError();
-    const issued = await this.deps.sessions.issue({
+    const issued = (await this.reauthenticateExisting(state, ctx)) ?? await this.deps.sessions.issue({
       user: { id: user.id, email: user.email, emailVerified: user.emailVerified },
       sessionClass: state.purpose === 'admin_sign_in' ? 'admin' : state.rememberMe ? 'remembered' : 'standard',
       authEvents: state.factors,
@@ -263,15 +279,30 @@ export class SignInFlow {
       metadata: { channel: 'hosted', acr: authn.acr, amr: authn.amr, sessionHandle: issued.session.handle, sessionClass: issued.session.sessionClass },
     });
     const session = { sessionSecret: issued.secret, sessionHandle: issued.session.handle, sessionClass: issued.session.sessionClass };
-    const location = await this.completion(state, { ...session, userId: user.id });
+    const location = state.purpose === 'authorize' && this.authorization
+      ? await this.authorization.complete(state, issued.session.handle)
+      : this.standaloneTarget(state);
     await this.deps.interactions.finish(state.id);
     return { kind: 'complete', step: { type: 'redirect', location }, session };
   }
 
+  /**
+   * The browser already holds an SSO session of the same user (OIDC step-up,
+   * prompt=login, max_age): record the new factors on it and rotate its
+   * secret, keeping the handle so `sid` and the grants bound to it survive.
+   */
+  private async reauthenticateExisting(state: InteractionState, ctx: RequestContext) {
+    if (!ctx.currentSessionSecret || state.purpose === 'admin_sign_in') return null;
+    const current = await this.deps.sessions.validate(ctx.currentSessionSecret);
+    if (!current.valid || current.session.userId !== state.subject?.userId) return null;
+    return this.deps.sessions.reauthenticate(ctx.currentSessionSecret, state.factors);
+  }
+
   private async loginStep(state: InteractionState): Promise<InteractionStep> {
+    const request = state.authorization?.['request'] as { loginHint?: unknown } | undefined;
     return {
       type: 'show_login',
-      login_hint: typeof state.authorization?.['login_hint'] === 'string' ? (state.authorization['login_hint'] as string) : null,
+      login_hint: typeof request?.loginHint === 'string' ? request.loginHint : null,
       methods: { password: true, passkey: false, social: await this.deps.socialProviders.listEnabled() },
       signup_allowed: state.purpose === 'sign_in' || state.purpose === 'authorize' ? await this.deps.signupEnabled() : false,
       turnstile_required: false,

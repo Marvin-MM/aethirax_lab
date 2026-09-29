@@ -92,6 +92,18 @@ export const AuditEventType = {
   LEGAL_DOCUMENT_PUBLISHED: 'legal_document_published',
   STAFF_ADMIN_GRANTED: 'staff_admin_granted',
   SECOND_FACTOR_REMOVAL_BLOCKED: 'second_factor_removal_blocked',
+  // --- Phase 4: OIDC provider ---
+  OAUTH_AUTHORIZATION_GRANTED: 'oauth_authorization_granted',
+  OAUTH_GRANT_REVOKED: 'oauth_grant_revoked',
+  OAUTH_TOKEN_ISSUED: 'oauth_token_issued',
+  OAUTH_CODE_REPLAY: 'oauth_code_replay',
+  REFRESH_TOKEN_REUSE: 'security.refresh_token_reuse',
+  REFRESH_TOKEN_GRACE_REPLAY: 'refresh_token_grace_replay',
+  OIDC_LOGOUT: 'oidc_logout',
+  SIGNING_KEY_STAGED: 'signing_key_staged',
+  SIGNING_KEY_PROMOTED: 'signing_key_promoted',
+  SIGNING_KEY_RETIRED: 'signing_key_retired',
+  SIGNING_KEY_EMERGENCY_ROTATION: 'signing_key_emergency_rotation',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

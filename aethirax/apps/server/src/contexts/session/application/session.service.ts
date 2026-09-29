@@ -25,7 +25,9 @@ export type SessionRevocationReason =
   | 'credential_change'
   | 'security_lockdown'
   | 'account_state_change'
-  | 'rotation';
+  | 'rotation'
+  /** OIDC RP-initiated logout: the logout service revokes the grants itself. */
+  | 'rp_logout';
 
 export interface SessionHooks {
   /** Called after sessions are revoked (Phase 4: revoke grants created under them + back-channel logout). */
@@ -179,6 +181,23 @@ export class SessionService {
     const auth = AuthenticationContext.fromData(state.auth).withStepUp(events, now).toData();
     await this.store.setAuthContext(secretHash, auth);
     return new SsoSession({ ...state, auth });
+  }
+
+  /**
+   * Re-authentication of the SAME user in an existing session (OIDC
+   * step-up, prompt=login, max_age): the factors are recorded, the handle
+   * (and therefore `sid` and every grant bound to it) is kept, and the
+   * cookie secret is rotated because the privilege level changed.
+   */
+  async reauthenticate(secret: string, events: readonly AuthenticationEvent[], now: Date = new Date()): Promise<IssuedSession | null> {
+    const oldHash = hashSessionSecret(secret);
+    const state = await this.store.getBySecretHash(oldHash);
+    if (!state) return null;
+    const auth = AuthenticationContext.fromData(state.auth).withStepUp(events, now).toData();
+    await this.store.setAuthContext(oldHash, auth);
+    const newSecret = randomToken(32);
+    if (!(await this.store.rekey(oldHash, hashSessionSecret(newSecret)))) return null;
+    return { secret: newSecret, session: new SsoSession({ ...state, auth }) };
   }
 
   /** Step-up by public handle (used where only the handle is known, e.g. legacy routes). */

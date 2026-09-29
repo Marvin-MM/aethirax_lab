@@ -24,6 +24,7 @@ import { logger } from './infrastructure/logger.js';
 import { resolveKeyRing } from './shared/crypto/key-ring.js';
 import { createLegacyApiPlugin } from './adapters/inbound/http/middleware/legacy-api.middleware.js';
 import { createInteractionApi } from './contexts/oidc/adapters/http/interaction-api.js';
+import { createOidcRoutes, OIDC_PATH_PREFIXES } from './contexts/oidc/adapters/http/oidc-routes.js';
 import { createResendWebhookRoutes } from './adapters/inbound/http/routes/resend-webhook.routes.js';
 import { getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
 
@@ -98,7 +99,21 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
       cookies,
     }))
     // --- CSRF (reads `auth` from the session plugin — registered after it) ---
-    .use(createCsrfPlugin({ cookies, allowedOrigins }))
+    .use(createCsrfPlugin({ cookies, allowedOrigins, exemptPathPrefixes: OIDC_PATH_PREFIXES }))
+    // --- OIDC provider (§8) ---
+    .use(createOidcRoutes({
+      issuer: container.oidc.issuer,
+      jwksMaxAgeSeconds: env.JWKS_CACHE_MAX_AGE,
+      authorization: container.oidc.authorization,
+      tokens: container.oidc.tokens,
+      queries: container.oidc.queries,
+      logout: container.oidc.logout,
+      authenticator: container.oidc.authenticator,
+      signer: container.oidc.signingKeys,
+      cookies,
+      validateCookie: container.validateSessionCookieUseCase,
+      isTrustedProxy,
+    }))
     // --- Health routes (public) ---
     .use(
       createHealthRoutes({
@@ -205,6 +220,8 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
     cookies: container.sessionCookies,
     validateCookie: container.validateSessionCookieUseCase,
     interactionTtlSeconds: env.INTERACTION_TTL_SECONDS,
+    logout: container.oidc.logout,
+    clients: container.oidc.clients,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   }) as unknown as Elysia<any>;
 }

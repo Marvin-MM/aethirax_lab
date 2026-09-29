@@ -38,10 +38,21 @@ export interface InteractionState {
   subject: { userId: string; email: string } | null;
   /** Factors satisfied during this interaction (drive acr/amr). */
   factors: AuthenticationEvent[];
+  /**
+   * Evidence already recorded on the reused SSO session (`sessionHandle`).
+   * Counts when deciding the next step, but is not re-recorded as fresh
+   * authentication (it must not move auth_time).
+   */
+  inheritedFactors: AuthenticationEvent[];
   /** Existing SSO session being reused/stepped up, if any (public handle). */
   sessionHandle: string | null;
   /** A verification code was already sent during this interaction. */
   emailCodeSent: boolean;
+}
+
+/** Everything proven for this interaction's subject: reused session evidence + fresh factors. */
+export function effectiveFactors(state: Pick<InteractionState, 'factors' | 'inheritedFactors'>): AuthenticationEvent[] {
+  return [...(state.inheritedFactors ?? []), ...state.factors];
 }
 
 export function hasSecondFactor(factors: readonly AuthenticationEvent[]): boolean {
