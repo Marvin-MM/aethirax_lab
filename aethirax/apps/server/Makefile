@@ -1,90 +1,40 @@
 # =============================================================================
-# Auth Service Makefile
+# Aethirax server Makefile — thin wrappers around package.json scripts.
+# Run from apps/server. Compose lives in ../../infra/docker.
 # =============================================================================
 
-.PHONY: dev build test test-unit test-integration db-migrate db-generate db-push \
-        docker-up docker-down docker-logs proto-gen lint typecheck clean
+COMPOSE := docker compose -f ../../infra/docker/docker-compose.yml
 
-# ---- Development ------------------------------------------------------------
-dev:
-	bun run src/main.ts
+.PHONY: dev build test test-unit test-integration typecheck lint \
+        db-migrate db-migrate-dev db-generate db-reset db-studio \
+        docker-up docker-up-infra docker-down docker-down-volumes docker-logs docker-ps clean setup
 
-dev-watch:
-	bun --hot run src/main.ts
+dev:              ; bun run dev
+build:            ; bun run build
+typecheck:        ; bun run typecheck
+lint:             ; bun run lint
+test:             ; bun run test
+test-unit:        ; bun run test:unit
+test-integration: ; bun run test:integration
 
-# ---- Build ------------------------------------------------------------------
-build:
-	bun build src/main.ts --outdir dist --target bun
+db-migrate:       ; bun run db:migrate
+db-migrate-dev:   ; bun run db:migrate:dev
+db-generate:      ; bun run db:generate
+db-reset:         ; bun run db:reset
+db-studio:        ; bun run db:studio
 
-typecheck:
-	bunx tsc --noEmit
+docker-up:           ; $(COMPOSE) up -d --build
+docker-up-infra:     ; $(COMPOSE) up -d postgres redis
+docker-down:         ; $(COMPOSE) down
+docker-down-volumes: ; $(COMPOSE) down -v
+docker-logs:         ; $(COMPOSE) logs -f server
+docker-ps:           ; $(COMPOSE) ps
 
-lint:
-	bunx eslint src/ --ext .ts
-
-# ---- Testing ----------------------------------------------------------------
-test:
-	bun test
-
-test-unit:
-	bun test tests/unit/
-
-test-integration:
-	bun test tests/integration/ --timeout 30000
-
-# ---- Database ---------------------------------------------------------------
-db-migrate:
-	bunx --bun prisma migrate deploy
-
-db-migrate-dev:
-	bunx --bun prisma migrate dev
-
-db-generate:
-	bunx --bun prisma generate
-
-db-push:
-	bunx --bun prisma db push
-
-db-studio:
-	bunx --bun prisma studio
-
-db-reset:
-	bunx --bun prisma migrate reset --force
-
-# ---- Proto ------------------------------------------------------------------
-proto-gen:
-	bunx proto-loader-gen-types --longs=String --enums=String --defaults \
-		--oneofs --grpcLib=@grpc/grpc-js --outDir=src/proto/ proto/auth.proto
-
-# ---- Docker -----------------------------------------------------------------
-docker-up:
-	docker compose up -d --build
-
-docker-up-infra:
-	docker compose up -d postgres redis
-
-docker-down:
-	docker compose down
-
-docker-down-volumes:
-	docker compose down -v
-
-docker-logs:
-	docker compose logs -f auth-service
-
-docker-logs-all:
-	docker compose logs -f
-
-docker-ps:
-	docker compose ps
-
-# ---- Clean ------------------------------------------------------------------
 clean:
-	rm -rf dist node_modules .prisma
+	rm -rf dist
 
-# ---- Setup (first-time) -----------------------------------------------------
 setup:
-	cp .env.example .env
-	bun install
-	make db-generate
-	@echo "✅ Setup complete. Edit .env with your credentials then run: make docker-up-infra && make db-migrate-dev"
+	cp -n .env.example .env || true
+	cd ../.. && bun install
+	bun run db:generate
+	@echo "Setup complete. Edit .env, then: make docker-up-infra && make db-migrate"

@@ -5,7 +5,7 @@
  */
 
 const BRAND_COLOR = '#6366f1';
-const BRAND_NAME = process.env['EMAIL_FROM_NAME'] ?? 'HyLab';
+const BRAND_NAME = process.env['EMAIL_FROM_NAME'] ?? 'Aethirax';
 const BASE_STYLES = `
   body { margin: 0; padding: 0; background-color: #f4f4f7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
   .container { max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 8px; overflow: hidden; }
@@ -236,7 +236,7 @@ If this wasn't you, reset your password at: ${process.env['FRONTEND_URL'] ?? ''}
 }
 
 // ---------------------------------------------------------------------------
-// Account Invite (stub — wired up by financial-core in the future)
+// Account Invite (stub — reserved for product invitations)
 // ---------------------------------------------------------------------------
 
 export function accountInviteTemplate(

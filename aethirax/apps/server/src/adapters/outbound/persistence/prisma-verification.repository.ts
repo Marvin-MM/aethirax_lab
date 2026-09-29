@@ -16,7 +16,7 @@ import type { PrismaClientType } from './prisma-client.js';
 import type {
   EmailVerification as PrismaEmailVerification,
   PhoneVerification as PrismaPhoneVerification,
-} from '@prisma/client';
+} from '../../../generated/prisma/client.js';
 
 export class PrismaVerificationRepository implements IVerificationRepository {
   constructor(private readonly prisma: PrismaClientType) {}
@@ -40,7 +40,6 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           user_id: input.userId,
           type: input.type as never,
           otp_hash: input.otpHash,
-          otp_hash_algorithm: (input.otpHashAlgorithm ?? 'hmac_sha256') as never,
           otp_secret_kid: input.otpSecretKid ?? 'v1',
           expires_at: input.expiresAt,
           ip_address: input.ipAddress,
@@ -93,7 +92,7 @@ export class PrismaVerificationRepository implements IVerificationRepository {
   async verifyEmailOtpTransaction(params: {
     userId: string;
     type: 'email_verification' | 'password_reset' | 'email_change';
-    verifyFn: (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => Promise<boolean>;
+    verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
   }): Promise<{ success: boolean; reason?: string }> {
     let result: { success: boolean; reason?: string } = { success: false, reason: 'not_found' };
@@ -108,13 +107,12 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           Array<{
             id: string;
             otp_hash: string;
-            otp_hash_algorithm: 'hmac_sha256' | 'argon2id';
             otp_secret_kid: string;
             expires_at: Date;
             used_at: Date | null;
           }>
         >`
-          SELECT id, otp_hash, otp_hash_algorithm, otp_secret_kid, expires_at, used_at
+          SELECT id, otp_hash, otp_secret_kid, expires_at, used_at
           FROM email_verifications
           WHERE user_id = ${params.userId}::uuid
             AND type = ${params.type}::"VerificationType"
@@ -141,7 +139,7 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           return;
         }
 
-        const valid = await params.verifyFn(row.otp_hash, row.otp_hash_algorithm, row.otp_secret_kid);
+        const valid = await params.verifyFn(row.otp_hash, row.otp_secret_kid);
         if (!valid) {
           // Check if it was max attempts (the verifyFn will return false without marking used)
           result = { success: false, reason: 'invalid' };
@@ -195,7 +193,6 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           user_id: input.userId,
           phone_number: input.phoneNumber,
           otp_hash: input.otpHash,
-          otp_hash_algorithm: (input.otpHashAlgorithm ?? 'hmac_sha256') as never,
           otp_secret_kid: input.otpSecretKid ?? 'v1',
           expires_at: input.expiresAt,
           ip_address: input.ipAddress,
@@ -226,7 +223,7 @@ export class PrismaVerificationRepository implements IVerificationRepository {
 
   async verifyPhoneOtpTransaction(params: {
     userId: string;
-    verifyFn: (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => Promise<boolean>;
+    verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
   }): Promise<{ success: boolean; reason?: string }> {
     let result: { success: boolean; reason?: string } = { success: false, reason: 'not_found' };
@@ -237,14 +234,13 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           Array<{
             id: string;
             otp_hash: string;
-            otp_hash_algorithm: 'hmac_sha256' | 'argon2id';
             otp_secret_kid: string;
             expires_at: Date;
             used_at: Date | null;
             phone_number: string;
           }>
         >`
-          SELECT id, otp_hash, otp_hash_algorithm, otp_secret_kid, expires_at, used_at, phone_number
+          SELECT id, otp_hash, otp_secret_kid, expires_at, used_at, phone_number
           FROM phone_verifications
           WHERE user_id = ${params.userId}::uuid
             AND superseded_at IS NULL
@@ -270,7 +266,7 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           return;
         }
 
-        const valid = await params.verifyFn(row.otp_hash, row.otp_hash_algorithm, row.otp_secret_kid);
+        const valid = await params.verifyFn(row.otp_hash, row.otp_secret_kid);
         if (!valid) {
           result = { success: false, reason: 'invalid' };
           return;

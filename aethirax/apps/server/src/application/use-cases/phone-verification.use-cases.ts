@@ -112,8 +112,6 @@ export class ConfirmPhoneVerificationUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
-    /** LEGACY (Priority 7): verifies only in-flight rows hashed before the HMAC migration. */
-    private readonly legacyOtpHasher: IOtpHasher,
   ) {}
 
   async execute(params: {
@@ -124,7 +122,7 @@ export class ConfirmPhoneVerificationUseCase {
   }): Promise<void> {
     const result = await this.verificationRepo.verifyPhoneOtpTransaction({
       userId: params.userId,
-      verifyFn: async (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => {
+      verifyFn: async (otpHash: string, otpSecretKid: string) => {
         // Not reset by regeneration — see ConfirmEmailVerificationUseCase.
         const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:phone:${params.userId}`;
         const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
@@ -133,8 +131,7 @@ export class ConfirmPhoneVerificationUseCase {
         if (attempts > OTP_MAX_ATTEMPTS) {
           throw new OtpError('Maximum verification attempts exceeded. Please request a new code.', 'OTP_MAX_ATTEMPTS');
         }
-        const hasher = algorithm === 'argon2id' ? this.legacyOtpHasher : this.otpHasher;
-        return hasher.verify(otpHash, params.otp, otpSecretKid);
+        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
       },
       onSuccess: async (_tx) => {
         await this.cacheStore.del(`${OTP_ATTEMPT_KEY_PREFIX}:phone:${params.userId}`);

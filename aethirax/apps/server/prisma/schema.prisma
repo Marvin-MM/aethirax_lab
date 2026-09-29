@@ -3,7 +3,12 @@
 // =============================================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  runtime                = "bun"
+  moduleFormat           = "esm"
+  generatedFileExtension = "ts"
+  importFileExtension    = "js"
 }
 
 datasource db {
@@ -26,15 +31,6 @@ enum VerificationType {
   // promoted to the active email. Distinct from the initial signup
   // email_verification so the two flows' verification rows never collide.
   email_change
-}
-
-enum OtpHashAlgorithm {
-  hmac_sha256
-  // Transitional value only — for in-flight rows created before the
-  // Priority 7 HMAC migration. OTPs expire in 10 minutes, so this value
-  // becomes unused shortly after the migration deploys; the legacy verify
-  // path is removed in a fast-follow cleanup once safe.
-  argon2id
 }
 
 enum MfaFactorType {
@@ -164,7 +160,7 @@ model User {
   mfa_factors         UserMfaFactor[]
   recovery_codes      UserRecoveryCode[]
 
-  @@index([email])
+  @@index([role_id])
   @@map("users")
 }
 
@@ -199,8 +195,7 @@ model EmailVerification {
   id                 String           @id @default(uuid()) @db.Uuid
   user_id            String           @db.Uuid
   type               VerificationType
-  otp_hash           String           // HMAC-SHA256 (new) or argon2id (legacy in-flight rows)
-  otp_hash_algorithm OtpHashAlgorithm @default(hmac_sha256)
+  otp_hash           String           // HMAC-SHA256, keyed by otp_secret_kid
   otp_secret_kid     String           @default("v1") @db.VarChar(50)
   superseded_at      DateTime?        @db.Timestamptz
   expires_at         DateTime         @db.Timestamptz
@@ -225,8 +220,7 @@ model PhoneVerification {
   id                 String           @id @default(uuid()) @db.Uuid
   user_id            String           @db.Uuid
   phone_number       String
-  otp_hash           String           // HMAC-SHA256 (new) or argon2id (legacy in-flight rows)
-  otp_hash_algorithm OtpHashAlgorithm @default(hmac_sha256)
+  otp_hash           String           // HMAC-SHA256, keyed by otp_secret_kid
   otp_secret_kid     String           @default("v1") @db.VarChar(50)
   superseded_at      DateTime?        @db.Timestamptz
   expires_at         DateTime         @db.Timestamptz
@@ -308,6 +302,7 @@ model EmailOutbox {
   provider_message_id String?       @db.VarChar(255)
 
   @@index([status, available_at])
+  @@index([status, locked_at], map: "email_outbox_processing_lease_idx")
   @@map("email_outbox")
 }
 
@@ -326,7 +321,7 @@ model EmailDeliveryEvent {
 
 // ---------------------------------------------------------------------------
 // audit_logs — Auth-scoped audit trail.
-// Append-only: a DB trigger (see migration 202606XXXXXX_p3_audit_integrity)
+// Append-only: DB triggers (see migration 0001_baseline)
 // rejects UPDATE/DELETE at the database layer. user_id deliberately has no
 // cascading delete — pseudonymization on account deletion happens in
 // audit_subject_map, never by touching these rows.
@@ -373,8 +368,7 @@ model AuditSubjectMap {
 // ---------------------------------------------------------------------------
 // RBAC — auth-level (platform) roles & permissions
 // ---------------------------------------------------------------------------
-// Distinct from any ORG-level roles in downstream services (payment-service /
-// financial-core). Every user has exactly one primary auth-level role (default
+// Distinct from any ORG-level roles in downstream products. Every user has exactly one primary auth-level role (default
 // `user`). Superadmins (seeded from SUPERADMIN_EMAILS) manage roles, permission
 // assignments, and user↔role assignments. `is_system` roles/permissions are
 // seeded and cannot be deleted.

@@ -96,15 +96,15 @@ const envSchema = z.object({
   CSRF_KEY_RING: z.string().optional(),
   // Priority 15: rotatable, same pattern as COOKIE_SECRET_PREVIOUS.
   CSRF_SIGNING_KEY_PREVIOUS: optStr(z.string().min(32, 'CSRF_SIGNING_KEY_PREVIOUS must be at least 32 characters')),
-  COOKIE_NAME: z.string().min(1).default('__hy_sid'),
+  COOKIE_NAME: z.string().min(1).default('aethirax_sid'),
   // Empty string = host-only cookies (no Domain attribute emitted). Set to
-  // ".pitbox.fun" to share the session cookie across sibling subdomains
-  // (app.pitbox.fun ↔ auth.pitbox.fun ↔ finance.pitbox.fun) for platform SSO.
+  // ".example.com" to share the session cookie across sibling subdomains
+  // (app.example.com ↔ auth.example.com) for platform SSO.
   COOKIE_DOMAIN: z.string().default(''),
   // SameSite for the session + CSRF cookies. 'lax' (default) is correct when
   // the frontend lives on the SAME registrable domain as this service
-  // (e.g. app.pitbox.fun → auth.pitbox.fun). 'none' is a TEMPORARY fallback
-  // for a cross-site frontend (e.g. *.vercel.app → pitbox.fun): it forces
+  // (e.g. app.example.com → auth.example.com). 'none' is a TEMPORARY fallback
+  // for a cross-site frontend (e.g. a different registrable domain): it forces
   // Secure and makes the cookies third-party — Safari, Firefox, and Chrome
   // incognito block third-party cookies regardless of this attribute, so
   // treat 'none' as a stopgap while moving the frontend onto the same
@@ -131,7 +131,7 @@ const envSchema = z.object({
   RECOVERY_CODE_HMAC_SECRET: z.string().min(32, 'RECOVERY_CODE_HMAC_SECRET must be at least 32 characters'),
   RECOVERY_CODE_HMAC_KEY_RING: z.string().optional(),
   TOTP_ENCRYPTION_KEY_RING: z.string().optional(),
-  MFA_TOTP_ISSUER: z.string().min(1).default('HyLab'),
+  MFA_TOTP_ISSUER: z.string().min(1).default('Aethirax'),
 
   // ---- OAuth — Google -------------------------------------------------------
   GOOGLE_CLIENT_ID: z.string().min(1, 'GOOGLE_CLIENT_ID is required'),
@@ -146,7 +146,7 @@ const envSchema = z.object({
   // ---- Email (Priority 13: Resend is the only provider, dev and prod) -------
   RESEND_API_KEY: z.string().min(1, 'RESEND_API_KEY is required'),
   EMAIL_FROM_ADDRESS: z.string().email('EMAIL_FROM_ADDRESS must be a valid email'),
-  EMAIL_FROM_NAME: z.string().min(1).default('HyLab'),
+  EMAIL_FROM_NAME: z.string().min(1).default('Aethirax'),
   EMAIL_REPLY_TO: z.string().email().optional(),
   RESEND_WEBHOOK_SECRET: optStr(z.string().min(20)),
   OUTBOX_PAYLOAD_ENCRYPTION_KEY: optStr(

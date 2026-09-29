@@ -1,40 +1,11 @@
-# dependencies (bun install)
+# Server-local ignores (workspace-wide rules live in aethirax/.gitignore)
 node_modules
-
-# output
-out
 dist
-*.tgz
-
-# code coverage
 coverage
-*.lcov
-
-# logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
-
-# dotenv environment variable files
+test-artifacts
+src/generated/
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
-
-# caches
-.eslintcache
-.cache
-*.tsbuildinfo
-
-# IntelliJ based IDEs
-.idea
-
-# Finder (MacOS) folder config
-.DS_Store
-
-# RSA Private key (for generating signed JWTs)
-private.pem
-
-# RSA Public key (for verifying signed JWTs)
-public.pem
+.env.*
+!.env.example
+!.env.test
+*.pem

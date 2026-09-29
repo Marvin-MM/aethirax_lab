@@ -8,7 +8,7 @@ option java_outer_classname = "AuthProto";
 // =============================================================================
 // Auth Service — gRPC Contract
 // This file is the stable inter-service contract. All downstream services
-// (financial-core, notifications, etc.) depend on it.
+// depend on it.
 //
 // BREAKING CHANGES: Removing or renaming fields/methods is breaking.
 // SAFE CHANGES:     Adding new optional fields or new RPC methods.
@@ -16,7 +16,7 @@ option java_outer_classname = "AuthProto";
 
 service AuthService {
   // DEPRECATED — remove after the Priority 14 transition window once all
-  // callers (financial-core, see Priority 16) have cut over to
+  // callers have cut over to
   // ValidateSessionCookie. Kept functioning unchanged until then.
   rpc ValidateSession(ValidateSessionRequest) returns (ValidateSessionResponse);
 
@@ -40,7 +40,7 @@ service AuthService {
   // Invalidate a single session (e.g. on logout triggered by another service)
   rpc InvalidateSession(InvalidateSessionRequest) returns (InvalidateSessionResponse);
 
-  // Invalidate ALL sessions for a user (e.g. account deletion from financial-core)
+  // Invalidate ALL sessions for a user (e.g. account deletion requested by a product)
   rpc InvalidateAllUserSessions(InvalidateAllUserSessionsRequest) returns (InvalidateAllUserSessionsResponse);
 
   // Health check — returns status of Redis, DB, and degraded mode flag

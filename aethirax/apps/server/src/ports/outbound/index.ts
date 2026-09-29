@@ -87,7 +87,6 @@ export interface CreateEmailVerificationInput {
   type: 'email_verification' | 'password_reset' | 'email_change';
   otpHash: string;
   /** Priority 7 — defaults to 'hmac_sha256' at the repo layer when omitted. */
-  otpHashAlgorithm?: 'hmac_sha256' | 'argon2id';
   otpSecretKid?: string;
   expiresAt: Date;
   ipAddress: string;
@@ -98,7 +97,6 @@ export interface CreatePhoneVerificationInput {
   userId: string;
   phoneNumber: string;
   otpHash: string;
-  otpHashAlgorithm?: 'hmac_sha256' | 'argon2id';
   otpSecretKid?: string;
   expiresAt: Date;
   ipAddress: string;
@@ -123,7 +121,7 @@ export interface IVerificationRepository {
     userId: string;
     type: 'email_verification' | 'password_reset' | 'email_change';
     /** algorithm dispatches between the HMAC (new) and Argon2 (legacy in-flight rows) verifiers. */
-    verifyFn: (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => Promise<boolean>;
+    verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
   }): Promise<{ success: boolean; reason?: string }>;
 
@@ -134,7 +132,7 @@ export interface IVerificationRepository {
 
   verifyPhoneOtpTransaction(params: {
     userId: string;
-    verifyFn: (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => Promise<boolean>;
+    verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
   }): Promise<{ success: boolean; reason?: string }>;
 

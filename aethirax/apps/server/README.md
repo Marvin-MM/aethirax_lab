@@ -1,6 +1,8 @@
 # Auth Service
 
-Production-grade, standalone **Auth Service** for the HyLab platform. Handles all identity, session, and credential concerns for first-party HyLab products via HTTP and gRPC.
+**Aethirax** server (`@aethirax/server`): the first-party authentication service. It handles identity, session and credential concerns for first-party products over HTTP and gRPC.
+
+> This README is being rewritten as part of the remediation (`docs/remediation/gap-report.md`). Sections that describe superseded behaviour are updated phase by phase.
 
 ## Governing Architecture Decision
 
@@ -68,7 +70,7 @@ src/
 
 ```bash
 git clone <repo-url>
-cd auth-service
+cd aethirax && bun install && cd apps/server
 bun install
 ```
 
@@ -100,7 +102,7 @@ bun run docker:up:infra   # starts postgres + redis
 ### 4. Run database migrations
 
 ```bash
-bun run db:push           # dev: push schema
+bun run db:migrate        # apply migrations (one-off job; never on app start)
 # or
 bun run db:migrate        # prod: apply migrations
 ```
@@ -202,9 +204,9 @@ Providers: `google`, `github`
 
 ## gRPC API
 
-Service: `auth.AuthService` — defined in [`proto/auth.proto`](proto/auth.proto).
+Service: `auth.AuthService` — defined in [`packages/proto/auth.proto`](../../packages/proto/auth.proto).
 The v2 contract (`ValidateSessionCookie` and its mTLS/scope authorization
-model) is designed in [`docs/grpc-v2-design.md`](docs/grpc-v2-design.md) and
+model) is designed in [`docs/legacy/grpc-v2-design.md`](../../docs/legacy/grpc-v2-design.md) and
 fully implemented as of Priority 14.
 
 ### Authorization layers (Priority 14)
@@ -227,7 +229,7 @@ Every unary call is checked in this order — see `authorize()` in
    regardless of mTLS. Rotatable: set `SERVICE_SECRET_PREVIOUS` alongside
    `SERVICE_SECRET` during a rotation window — either is accepted.
 3. **Per-method scopes**, keyed by the verified mTLS caller identity (see
-   `METHOD_SCOPES` in `grpc-server.ts`) — e.g. `financial-core` may call
+   `METHOD_SCOPES` in `grpc-server.ts`) — e.g. a product service may call
    `ValidateSession`/`ValidateSessionCookie`/`HealthCheck` but not the
    enumeration-prone `GetUserByEmail`/`GetUserById`/`BatchGetUsers`. Only
    enforced once mTLS supplies a verified identity to key the scope by.
@@ -272,7 +274,7 @@ bun run test               # All tests
 ```bash
 bun run docker:up          # Build and start everything
 bun run docker:down        # Tear down
-bun run docker:logs        # Stream auth-service logs
+bun run docker:logs        # Stream server logs
 ```
 
 ## Circuit Breaker and Redis Availability
@@ -296,7 +298,7 @@ Set `ALLOW_DEGRADED_MODE=false` (default) to enforce Redis connectivity at start
 
 - Passwords hashed with **Argon2id** (memory: 64MB, time: 3, parallelism: 1 by default), benchmarked in CI (`bun run bench:argon2`) so the cost stays a deliberate slowdown, not a DoS vector
 - Password policy follows **NIST SP 800-63B-4**: 15-char minimum (8 with MFA enabled), 128-char max, no composition rules, all printable Unicode + spaces allowed, NFKC-normalized. Existing users are never forced to reset — a password failing the new policy is flagged `password_upgrade_required` on next login and the client prompts a change at a convenient time. Breach-checking (HIBP) is deferred to the "going public" phase (see Scope-outs); the port is wired so adding it later is additive.
-- Session cookies are **HMAC-SHA256 signed**, HttpOnly, Secure, SameSite=Lax, `Path=/`, with a **`Domain` attribute** (`COOKIE_DOMAIN`, e.g. `.pitbox.fun`) — deliberately **not** the `__Host-` prefix (Priority 16 revision of an earlier Priority 5 decision): this is a platform-wide SSO cookie, and `__Host-` forbids a `Domain` attribute and restricts the cookie to the exact host that set it, which would mean logging into auth-service wouldn't carry over to financial-core or any future first-party HyLab subdomain without a separate login. Lax is required for OAuth top-level redirects; state-changing cross-site requests remain blocked by signed CSRF tokens plus Origin/Referer checks. CSRF's own cookie (`csrf.middleware.ts`) is single-service and still uses the `__Host-` prefix.
+- Session cookies are **HMAC-SHA256 signed**, HttpOnly, Secure, SameSite=Lax, `Path=/`, with a **`Domain` attribute** (`COOKIE_DOMAIN`, e.g. `.example.com`) — deliberately **not** the `__Host-` prefix (Priority 16 revision of an earlier Priority 5 decision): this is a platform-wide SSO cookie, and `__Host-` forbids a `Domain` attribute and restricts the cookie to the exact host that set it, which would mean logging into the auth service wouldn't carry over to other first-party subdomains without a separate login. (Superseded by the OIDC design: see decisions D1 and D11.) Lax is required for OAuth top-level redirects; state-changing cross-site requests remain blocked by signed CSRF tokens plus Origin/Referer checks. CSRF's own cookie (`csrf.middleware.ts`) is single-service and still uses the `__Host-` prefix.
 - Sessions enforce **two independent lifetimes**: a sliding idle timeout and a hard absolute lifetime from creation. Either expiring invalidates the session.
 - **Cheap revoke-all** via a per-user `session_version` counter held in Redis (durable copy on `users.session_version` for cold-start recovery only) — incrementing it invalidates every session for that user in one write, with zero Postgres reads on the validation hot path.
 - **Production deliverability**: configure SPF, DKIM, and DMARC for `EMAIL_FROM_ADDRESS`'s sending domain in Resend before going live — outbound mail will land in spam (or be rejected outright) without them.
@@ -315,10 +317,10 @@ Set `ALLOW_DEGRADED_MODE=false` (default) to enforce Redis connectivity at start
 ## Deployment & CI/CD (Priority 15)
 
 - Dependencies are pinned to exact versions in `package.json` (no `^`/`~`/`latest` ranges) with `bun.lock` committed; both CI (`bun install --frozen-lockfile`) and the Docker build install from the locked set only.
-- CI (`.github/workflows/auth-service-ci-cd.yml`) gates the build on `typecheck` + `lint` + unit tests passing, then builds/pushes the image, runs the schema migration as a **separate one-off `Job`** (`k8s/auth-service-migration.yaml`, `bun run db:migrate` = `prisma migrate deploy`) and waits for it to complete, and only then rolls the `Deployment`. Migrations never run per-replica or in an init-container.
+- CI (planned in Phase 10) gates the build on `typecheck` + `lint` + unit tests passing, then builds/pushes the image, runs the schema migration as a **separate one-off `Job`** (the `migrate` image target, `bun run db:migrate` = `prisma migrate deploy`) and waits for it to complete, and only then rolls the `Deployment`. Migrations never run per-replica or in an init-container.
 - `RUN_MIGRATIONS_ON_START` defaults to `false` everywhere except local dev convenience — production always uses the migration Job above.
 - **Not production-ready until the following exist** (intentionally out of scope for this round — tracked here so the gap isn't silently assumed away): SAST/SCA/secret-scanning/container-image-scanning/SBOM generation in CI; a real mTLS PKI (cert-manager-issued certs) replacing the interim `GRPC_ALLOWED_CALLER_IDENTITIES` static allowlist; documented DB backup/restore drills; a populated `TRUSTED_PROXY_CIDRS` matching the actual ingress/LB CIDR (left empty by default — X-Forwarded-For is not trusted until an operator sets this); Redis HA (Sentinel/Cluster/managed) in the actual deployed topology, not just documented as a requirement.
 
 ## License
 
-Private — HyLab proprietary.
+Private — proprietary.

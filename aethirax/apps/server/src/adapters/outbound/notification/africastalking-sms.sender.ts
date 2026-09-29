@@ -48,7 +48,7 @@ export class AfricasTalkingSmsSender implements ISmsSender {
   }
 
   async sendOtp(phoneNumber: string, otp: string): Promise<void> {
-    const message = `Your ${process.env['EMAIL_FROM_NAME'] ?? 'HyLab'} verification code is: ${otp}. Valid for 10 minutes. Do not share this code.`;
+    const message = `Your ${process.env['EMAIL_FROM_NAME'] ?? 'Aethirax'} verification code is: ${otp}. Valid for 10 minutes. Do not share this code.`;
 
     try {
       const response = await this.sms.send({

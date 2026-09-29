@@ -76,11 +76,11 @@ describe('setCsrfCookie (Priority 9: rotates with session)', () => {
 describe('csrf cookie with a configured cookie domain (subdomain SPA support)', () => {
   test('uses the bare name + Domain attribute instead of __Host- so a sibling-subdomain SPA can read it', () => {
     const set = { headers: {} as Record<string, unknown> };
-    setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '.pitbox.fun', sameSite: 'lax' });
+    setCsrfCookie({ set, sessionId: 's1', csrfSigningKey: SECRET, secure: true, ttlSeconds: 3600, domain: '.example.com', sameSite: 'lax' });
     const cookie = (set.headers['set-cookie'] as string[])[0]!;
     expect(cookie.startsWith('csrf=')).toBe(true);
     expect(cookie).not.toContain('__Host-');
-    expect(cookie).toContain('Domain=.pitbox.fun');
+    expect(cookie).toContain('Domain=.example.com');
     expect(cookie).toContain('SameSite=Lax');
   });
 

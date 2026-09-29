@@ -25,7 +25,7 @@ export interface AuthContext {
  * The __Host- cookie prefix (requires Secure, Path=/, no Domain attribute)
  * is used for cookies that are only ever read by the service that set them.
  * The session cookie is NOT one of these: it's a platform-wide SSO cookie —
- * being logged into one HyLab product must mean being logged into all of
+ * being logged into one first-party product must mean being logged into all of
  * them without re-authenticating, which requires a shared `Domain=.<root>`
  * cookie that browsers send to every subdomain. `__Host-` is incompatible
  * with that (it forbids a Domain attribute entirely and restricts the
@@ -147,10 +147,10 @@ export function requireVerifiedEmail(auth: AuthContext): AuthContext {
 
 /**
  * Sets the session cookie on the response with proper security attributes.
- * Always carries a `Domain` attribute (e.g. `.pitbox.fun`) and the bare
+ * Always carries a `Domain` attribute (e.g. `.example.com`) and the bare
  * cookie name — never the `__Host-` prefix — so the browser sends it to
- * every first-party HyLab subdomain (financial-core, and future services)
- * for platform-wide SSO: logging into one HyLab product must not require
+ * every first-party subdomain
+ * for platform-wide SSO: logging into one first-party product must not require
  * logging into another separately. See effectiveCookieName()'s doc comment
  * for why `__Host-` is incompatible with that requirement.
  */

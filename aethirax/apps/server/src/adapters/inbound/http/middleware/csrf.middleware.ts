@@ -33,8 +33,8 @@ const CSRF_COOKIE_BASE_NAME = 'csrf';
 /**
  * The CSRF cookie must be READABLE by the frontend's JavaScript so it can
  * be echoed as the X-CSRF-Token header. When the SPA is served from a
- * sibling subdomain of this service (app.pitbox.fun reading a cookie set
- * by auth.pitbox.fun), that requires a `Domain=.pitbox.fun` attribute —
+ * sibling subdomain of this service (app.example.com reading a cookie set
+ * by auth.example.com), that requires a `Domain=.example.com` attribute —
  * which the `__Host-` prefix forbids. So: when a cookie domain is
  * configured, the cookie uses the bare name + Domain; only a host-only
  * deployment (no COOKIE_DOMAIN) keeps the `__Host-` prefix. Losing the

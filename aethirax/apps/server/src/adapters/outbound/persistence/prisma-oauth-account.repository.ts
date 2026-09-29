@@ -9,7 +9,7 @@ import type {
 } from '../../../ports/outbound/index.js';
 import { OAuthAccount } from '../../../domain/entities/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { OAuthAccount as PrismaOAuthAccount } from '@prisma/client';
+import type { OAuthAccount as PrismaOAuthAccount } from '../../../generated/prisma/client.js';
 import type { OAuthProvider } from '../../../shared/types/index.js';
 
 export class PrismaOAuthAccountRepository implements IOAuthAccountRepository {

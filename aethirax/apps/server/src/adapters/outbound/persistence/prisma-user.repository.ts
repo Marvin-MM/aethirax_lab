@@ -6,7 +6,7 @@
 import type { IUserRepository, CreateUserInput, UpdateUserInput } from '../../../ports/outbound/index.js';
 import { User } from '../../../domain/entities/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { User as PrismaUser } from '@prisma/client';
+import type { User as PrismaUser } from '../../../generated/prisma/client.js';
 
 export class PrismaUserRepository implements IUserRepository {
   constructor(private readonly prisma: PrismaClientType) {}

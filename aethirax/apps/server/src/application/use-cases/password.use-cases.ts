@@ -131,8 +131,6 @@ export class ConfirmPasswordResetUseCase {
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
     private readonly breachChecker: IBreachChecker,
-    /** LEGACY (Priority 7): verifies only in-flight rows hashed before the HMAC migration. */
-    private readonly legacyOtpHasher: IOtpHasher,
   ) {}
 
   async execute(params: {
@@ -175,15 +173,14 @@ export class ConfirmPasswordResetUseCase {
     const result = await this.verificationRepo.verifyEmailOtpTransaction({
       userId: user.id,
       type: 'password_reset',
-      verifyFn: async (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => {
+      verifyFn: async (otpHash: string, otpSecretKid: string) => {
         const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:reset:${user.id}`;
         const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
         // Unauthenticated flow: deliberately returns the same generic
         // "invalid" result as a wrong code — a distinct max-attempts error
         // here would only exist for accounts that do exist (enumeration).
         if (attempts > OTP_MAX_ATTEMPTS) return false;
-        const hasher = algorithm === 'argon2id' ? this.legacyOtpHasher : this.otpHasher;
-        return hasher.verify(otpHash, params.otp, otpSecretKid);
+        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
       },
       onSuccess: async (_tx) => {
         const newHash = await this.passwordHasher.hash(newPassword.rawValue);

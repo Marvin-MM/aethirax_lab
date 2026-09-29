@@ -206,7 +206,7 @@ export function createMockVerificationRepo(overrides: Partial<IVerificationRepos
     markEmailVerificationUsed: async () => {},
     verifyEmailOtpTransaction: async ({ verifyFn, onSuccess }) => {
       // Simplified in-memory implementation
-      const verified = await verifyFn('mock-hash', 'hmac_sha256', 'v1');
+      const verified = await verifyFn('mock-hash', 'v1');
       if (verified) await onSuccess(null);
       return { success: verified };
     },
@@ -218,7 +218,7 @@ export function createMockVerificationRepo(overrides: Partial<IVerificationRepos
     findLatestPhoneVerification: async (userId: string) => phoneStore.get(userId) ?? null,
     markPhoneVerificationUsed: async () => {},
     verifyPhoneOtpTransaction: async ({ verifyFn, onSuccess }) => {
-      const verified = await verifyFn('mock-hash', 'hmac_sha256', 'v1');
+      const verified = await verifyFn('mock-hash', 'v1');
       if (verified) await onSuccess(null);
       return { success: verified };
     },

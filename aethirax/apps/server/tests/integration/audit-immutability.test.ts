@@ -1,10 +1,11 @@
 /**
  * Integration tests: Priority 3 audit integrity.
  *
- * Requires the real Postgres instance with migrations applied
- * (bun run db:migrate / db:push), same as tests/integration/auth-flow.test.ts.
+ * Requires the real test Postgres with migrations applied
+ * (`bun run test:integration` prepares it).
  *
- * Run with: bun test tests/integration
+ * PrismaPromise is a lazy thenable, not a Promise, so raw queries are wrapped
+ * in Promise.resolve() for `expect(...).rejects`.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { getPrismaClient, disconnectPrisma } from '../../src/adapters/outbound/persistence/prisma-client.js';
@@ -48,8 +49,8 @@ describe('audit_logs immutability (Priority 3)', () => {
     });
 
     await expect(
-      prisma.$executeRawUnsafe(`UPDATE audit_logs SET ip_address = '0.0.0.0' WHERE id = $1`, log.id),
-    ).rejects.toThrow();
+      Promise.resolve(prisma.$executeRawUnsafe(`UPDATE audit_logs SET ip_address = '0.0.0.0' WHERE id = $1`, log.id)),
+    ).rejects.toThrow(/append-only/);
   });
 
   it('rejects DELETE at the database layer', async () => {
@@ -62,8 +63,16 @@ describe('audit_logs immutability (Priority 3)', () => {
     });
 
     await expect(
-      prisma.$executeRawUnsafe(`DELETE FROM audit_logs WHERE id = $1`, log.id),
-    ).rejects.toThrow();
+      Promise.resolve(prisma.$executeRawUnsafe(`DELETE FROM audit_logs WHERE id = $1`, log.id)),
+    ).rejects.toThrow(/append-only/);
+  });
+
+  it('rejects TRUNCATE at the database layer', async () => {
+    await expect(
+      Promise.resolve(prisma.$executeRawUnsafe('TRUNCATE audit_logs')),
+    ).rejects.toThrow(/append-only/);
+    const count = await prisma.auditLog.count();
+    expect(count).toBeGreaterThan(0);
   });
 
   it('pseudonymizing the subject map leaves audit_logs rows untouched', async () => {

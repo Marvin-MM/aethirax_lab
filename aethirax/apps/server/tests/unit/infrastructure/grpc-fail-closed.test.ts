@@ -1,7 +1,7 @@
 /**
  * Priority 1: gRPC ValidateSession must fail closed when the session store
  * is unavailable — no JWT fallback, no INTERNAL grpc error masking the
- * specific reason. Downstream services (financial-core) need the
+ * specific reason. Downstream services need the
  * SESSION_STORE_UNAVAILABLE error_code to map to a 503, not treat it as an
  * ordinary invalid-session response.
  */

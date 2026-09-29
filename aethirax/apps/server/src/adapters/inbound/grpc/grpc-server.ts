@@ -18,8 +18,8 @@ import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import * as protobufjs from 'protobufjs';
 import fs from 'fs';
-import path from 'path';
 import { timingSafeEqual } from 'node:crypto';
+import { LEGACY_AUTH_PROTO, PROTO_ROOT } from '@aethirax/proto';
 import { logger } from '../../../infrastructure/logger.js';
 import { GRPC_SERVICE_SECRET_HEADER, GRPC_MAX_RECEIVE_MESSAGE_LENGTH } from '../../../shared/constants.js';
 import { activeVerificationKeys, type KeyLike } from '../../../shared/crypto/key-ring.js';
@@ -27,10 +27,10 @@ import { activeVerificationKeys, type KeyLike } from '../../../shared/crypto/key
 // Fix for Bun/Webpack bundlers breaking protobufjs's dynamic fs require
 protobufjs.util.fs = fs as unknown as { [k: string]: unknown };
 
-const PROTO_PATH = path.resolve(process.cwd(), 'proto', 'auth.proto');
 
 function loadProto() {
-  const packageDefinition = protoLoader.loadSync(PROTO_PATH, {
+  const packageDefinition = protoLoader.loadSync(LEGACY_AUTH_PROTO, {
+    includeDirs: [PROTO_ROOT],
     keepCase: true,
     longs: String,
     enums: String,
@@ -258,7 +258,7 @@ export async function createGrpcServer(
 
   server.addService(authPackage.AuthService.service, {
     // DEPRECATED — kept functioning unchanged during the transition window
-    // (see Priority 16). Remove once financial-core has cut over.
+    // Remove once every legacy caller has cut over to ValidateSessionCookie.
     ValidateSession: async (
       call: grpc.ServerUnaryCall<{ session_id: string; ip_address: string; user_agent: string }, unknown>,
       callback: grpc.sendUnaryData<unknown>,

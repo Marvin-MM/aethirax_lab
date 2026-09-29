@@ -89,8 +89,6 @@ export class ConfirmEmailVerificationUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
-    /** LEGACY (Priority 7): verifies only in-flight rows hashed before the HMAC migration. */
-    private readonly legacyOtpHasher: IOtpHasher,
     private readonly sessionStore: ISessionStore,
   ) {}
 
@@ -103,11 +101,10 @@ export class ConfirmEmailVerificationUseCase {
     const result = await this.verificationRepo.verifyEmailOtpTransaction({
       userId: params.userId,
       type: 'email_verification',
-      verifyFn: async (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => {
+      verifyFn: async (otpHash: string, otpSecretKid: string) => {
         // Attempt cap lives in Redis, keyed by user+type — NOT reset by
         // requesting a new OTP (Priority 7), so the cap can't be bypassed
-        // by regenerating. Checked before the (cheap HMAC or, for legacy
-        // rows, expensive Argon2) verify.
+        // by regenerating. Checked before the HMAC verify.
         const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:email:${params.userId}`;
         const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
 
@@ -119,8 +116,7 @@ export class ConfirmEmailVerificationUseCase {
           throw new OtpError('Maximum verification attempts exceeded. Please request a new code.', 'OTP_MAX_ATTEMPTS');
         }
 
-        const hasher = algorithm === 'argon2id' ? this.legacyOtpHasher : this.otpHasher;
-        return hasher.verify(otpHash, params.otp, otpSecretKid);
+        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
       },
       onSuccess: async (_tx) => {
         // Clear attempt counter on success
@@ -143,7 +139,7 @@ export class ConfirmEmailVerificationUseCase {
 
     // Patch the flag onto every live session — sessions snapshot emailVerified
     // at creation, so without this the user keeps presenting stale `false` to
-    // downstream services (e.g. financial-core's workspace-creation gate)
+    // downstream services (e.g. a product's verified-email gate)
     // until they log out and back in.
     await this.sessionStore.markEmailVerified(params.userId);
 

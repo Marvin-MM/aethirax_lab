@@ -100,8 +100,8 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
   });
 
   test('getCallerIdentity reads the peer cert CN when present', () => {
-    const call = fakeCall({ cn: 'financial-core' });
-    expect(getCallerIdentity(call)).toBe('financial-core');
+    const call = fakeCall({ cn: 'product-service' });
+    expect(getCallerIdentity(call)).toBe('product-service');
   });
 
   test('getCallerIdentity returns null when no peer cert is presented', () => {
@@ -112,7 +112,7 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
   test('authorize rejects a non-allowlisted cert identity even with a valid shared secret', () => {
     const callback = captureCallback();
     const call = fakeCall({ secret: 'current-secret', cn: 'some-other-service' });
-    const config = baseConfig({ allowedCallerIdentities: ['financial-core'] });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
 
     const ok = authorize('ValidateSessionCookie', call, callback, config);
 
@@ -123,7 +123,7 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
   test('authorize rejects a missing cert when an allowlist is configured', () => {
     const callback = captureCallback();
     const call = fakeCall({ secret: 'current-secret', cn: null });
-    const config = baseConfig({ allowedCallerIdentities: ['financial-core'] });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
 
     const ok = authorize('ValidateSessionCookie', call, callback, config);
 
@@ -133,8 +133,8 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
 
   test('authorize allows an allowlisted identity calling a method within its scope', () => {
     const callback = captureCallback();
-    const call = fakeCall({ secret: 'current-secret', cn: 'financial-core' });
-    const config = baseConfig({ allowedCallerIdentities: ['financial-core'] });
+    const call = fakeCall({ secret: 'current-secret', cn: 'product-service' });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
 
     const ok = authorize('ValidateSessionCookie', call, callback, config);
 
@@ -144,8 +144,11 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
 
   test('authorize rejects an allowlisted identity calling a method outside its scope', () => {
     const callback = captureCallback();
-    const call = fakeCall({ secret: 'current-secret', cn: 'financial-core' });
-    const config = baseConfig({ allowedCallerIdentities: ['financial-core'] });
+    const call = fakeCall({ secret: 'current-secret', cn: 'product-service' });
+    const config = baseConfig({
+      allowedCallerIdentities: ['product-service'],
+      methodScopes: { 'product-service': ['ValidateSession', 'ValidateSessionCookie', 'HealthCheck'] },
+    });
 
     const ok = authorize('GetUserByEmail', call, callback, config);
 
@@ -155,8 +158,8 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
 
   test('authorize rejects an invalid shared secret before even checking identity', () => {
     const callback = captureCallback();
-    const call = fakeCall({ secret: 'wrong', cn: 'financial-core' });
-    const config = baseConfig({ allowedCallerIdentities: ['financial-core'] });
+    const call = fakeCall({ secret: 'wrong', cn: 'product-service' });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
 
     const ok = authorize('ValidateSessionCookie', call, callback, config);
 

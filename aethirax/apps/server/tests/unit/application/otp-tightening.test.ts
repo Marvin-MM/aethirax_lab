@@ -3,12 +3,11 @@
  * - New OTP supersedes the prior active one for the same user+type.
  * - Failed-attempt counter persists across regeneration (cap not
  *   bypassable by requesting a new code).
- * - Verification dispatches to HMAC for new rows, Argon2 only for legacy
- *   rows still within their validity window.
+ * - Verification uses the HMAC hasher with the row's key id.
  *
  * A hand-built fake IVerificationRepository is used here (rather than the
  * generic mocks.ts one) because it needs to actually model supersede
- * semantics and the per-row algorithm tag to exercise the dispatch logic.
+ * semantics.
  */
 import { describe, test, expect } from 'bun:test';
 import { ConfirmEmailVerificationUseCase } from '../../../src/application/use-cases/email-verification.use-cases.js';
@@ -18,7 +17,6 @@ import type { IVerificationRepository } from '../../../src/ports/outbound/index.
 
 interface FakeRow {
   otpHash: string;
-  algorithm: 'hmac_sha256' | 'argon2id';
   usedAt: Date | null;
   expiresAt: Date;
   supersededAt: Date | null;
@@ -37,7 +35,6 @@ function createFakeVerificationRepo() {
       const id = `row-${seq++}`;
       rows.set(id, {
         otpHash: input.otpHash,
-        algorithm: input.otpHashAlgorithm ?? 'hmac_sha256',
         usedAt: null,
         expiresAt: input.expiresAt,
         supersededAt: null,
@@ -53,7 +50,7 @@ function createFakeVerificationRepo() {
       if (active.usedAt) return { success: false, reason: 'used' };
       if (new Date() > active.expiresAt) return { success: false, reason: 'expired' };
 
-      const valid = await verifyFn(active.otpHash, active.algorithm, 'v1');
+      const valid = await verifyFn(active.otpHash, 'v1');
       if (!valid) return { success: false, reason: 'invalid' };
 
       active.usedAt = new Date();
@@ -94,7 +91,7 @@ describe('OTP attempt cap survives regeneration (Priority 7)', () => {
     const otpHasher = new HmacOtpHasher('test-secret-at-least-32-characters-long');
     const cacheStore = createMockCacheStore();
     const auditRepo = createMockAuditRepo();
-    const useCase = new ConfirmEmailVerificationUseCase(repo, auditRepo, otpHasher, cacheStore, otpHasher, createMockSessionStore());
+    const useCase = new ConfirmEmailVerificationUseCase(repo, auditRepo, otpHasher, cacheStore, createMockSessionStore());
 
     await repo.createEmailVerification({
       id: 'a', userId: 'u1', type: 'email_verification', otpHash: await otpHasher.hash('111111'),
@@ -121,46 +118,21 @@ describe('OTP attempt cap survives regeneration (Priority 7)', () => {
   });
 });
 
-describe('OTP dual-verify dispatch (Priority 7)', () => {
-  test('verifies new HMAC rows via the HMAC hasher', async () => {
+describe('OTP verification', () => {
+  test('verifies HMAC rows with the HMAC hasher', async () => {
     const { repo } = createFakeVerificationRepo();
     const otpHasher = new HmacOtpHasher('test-secret-at-least-32-characters-long');
     const cacheStore = createMockCacheStore();
     const auditRepo = createMockAuditRepo();
-    const useCase = new ConfirmEmailVerificationUseCase(repo, auditRepo, otpHasher, cacheStore, otpHasher, createMockSessionStore());
+    const useCase = new ConfirmEmailVerificationUseCase(repo, auditRepo, otpHasher, cacheStore, createMockSessionStore());
 
     await repo.createEmailVerification({
       id: 'a', userId: 'u1', type: 'email_verification', otpHash: await otpHasher.hash('654321'),
-      otpHashAlgorithm: 'hmac_sha256',
       expiresAt: new Date(Date.now() + 60_000), ipAddress: '127.0.0.1',
     });
 
     await expect(
       useCase.execute({ userId: 'u1', otp: '654321', ipAddress: '127.0.0.1', userAgent: 'ua' }),
-    ).resolves.toBeUndefined();
-  });
-
-  test('verifies legacy argon2id rows via the legacy hasher, not the HMAC one', async () => {
-    const { repo } = createFakeVerificationRepo();
-    const otpHasher = new HmacOtpHasher('test-secret-at-least-32-characters-long');
-    const cacheStore = createMockCacheStore();
-    const auditRepo = createMockAuditRepo();
-
-    // A fake legacy hasher that uses a totally different scheme.
-    const legacyOtpHasher = {
-      hash: async (otp: string) => `legacy:${otp}`,
-      verify: async (hash: string, otp: string) => hash === `legacy:${otp}`,
-    };
-    const useCase = new ConfirmEmailVerificationUseCase(repo, auditRepo, otpHasher, cacheStore, legacyOtpHasher, createMockSessionStore());
-
-    await repo.createEmailVerification({
-      id: 'a', userId: 'u1', type: 'email_verification', otpHash: 'legacy:111222',
-      otpHashAlgorithm: 'argon2id',
-      expiresAt: new Date(Date.now() + 60_000), ipAddress: '127.0.0.1',
-    });
-
-    await expect(
-      useCase.execute({ userId: 'u1', otp: '111222', ipAddress: '127.0.0.1', userAgent: 'ua' }),
     ).resolves.toBeUndefined();
   });
 });

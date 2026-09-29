@@ -1,0 +1,19 @@
+# Build context is the workspace root (aethirax/).
+**/node_modules
+**/dist
+**/coverage
+**/test-artifacts
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.log
+.git
+.github
+docs
+infra
+apps/web
+apps/server/tests
+apps/server/load
+aethirax-remediation-prompt.md

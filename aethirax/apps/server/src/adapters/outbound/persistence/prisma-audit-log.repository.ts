@@ -6,8 +6,8 @@ import type {
 } from '../../../ports/outbound/index.js';
 import { AuditLog } from '../../../domain/entities/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { AuditLog as PrismaAuditLog, Prisma, AuditActorType, AuditSeverity, AuditEventType } from '@prisma/client';
-import { AuditEventType as AuditEventTypeEnum } from '@prisma/client';
+import type { AuditLog as PrismaAuditLog, Prisma, AuditActorType, AuditSeverity, AuditEventType } from '../../../generated/prisma/client.js';
+import { AuditEventType as AuditEventTypeEnum } from '../../../generated/prisma/client.js';
 
 export class PrismaAuditLogRepository implements IAuditLogRepository {
   constructor(private readonly prisma: PrismaClientType) {}

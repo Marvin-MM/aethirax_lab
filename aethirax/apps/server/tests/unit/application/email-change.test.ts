@@ -109,7 +109,7 @@ describe('CompleteEmailChangeUseCase (Priority 10)', () => {
       revokeAll: async (userId) => { revokeCalls.push({ userId }); return 2; },
     });
 
-    const useCase = new CompleteEmailChangeUseCase(userRepo, verificationRepo, auditRepo, otpHasher, otpHasher, cacheStore, sessionStore, { sessionTtlDays: 7 });
+    const useCase = new CompleteEmailChangeUseCase(userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore, { sessionTtlDays: 7 });
 
     await useCase.execute({ userId: user.id, otp: '123456', ipAddress: '127.0.0.1', userAgent: 'ua' });
 
@@ -124,7 +124,7 @@ describe('CompleteEmailChangeUseCase (Priority 10)', () => {
     const user = makeTestUser({ email: 'old@example.com' });
     const { userRepo } = buildUserStore(user);
     const useCase = new CompleteEmailChangeUseCase(
-      userRepo, createMockVerificationRepo(), createMockAuditRepo(), createMockOtpHasher(), createMockOtpHasher(), createMockCacheStore(), createMockSessionStore(),
+      userRepo, createMockVerificationRepo(), createMockAuditRepo(), createMockOtpHasher(), createMockCacheStore(), createMockSessionStore(),
       { sessionTtlDays: 7 },
     );
 

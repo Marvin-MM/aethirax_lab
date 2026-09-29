@@ -26,7 +26,7 @@ import {
 import { InMemoryRateLimiter } from '../adapters/outbound/cache/in-memory-rate-limiter.js';
 import { FailsafeRateLimiter } from '../adapters/outbound/cache/failsafe-rate-limiter.js';
 import { RedisPreAuthTokenStore } from '../adapters/outbound/cache/redis-pre-auth-token.store.js';
-import { Argon2PasswordHasher, Argon2OtpHasher } from '../adapters/outbound/security/argon2.hashers.js';
+import { Argon2PasswordHasher } from '../adapters/outbound/security/argon2.hashers.js';
 import { HmacOtpHasher } from '../adapters/outbound/security/hmac-otp.hasher.js';
 import { HibpBreachChecker } from '../adapters/outbound/security/hibp-breach.checker.js';
 import { OtplibTotpService } from '../adapters/outbound/security/totp.service.js';
@@ -161,10 +161,8 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
     ringJson: env.OUTBOX_PAYLOAD_KEY_RING,
     currentSecret: env.OUTBOX_PAYLOAD_ENCRYPTION_KEY ?? env.ENCRYPTION_KEY,
   });
-  // Priority 7: new OTPs are HMAC-SHA256 hashed. Argon2OtpHasher is kept
-  // only to dual-verify in-flight rows hashed before this migration.
+  // OTPs are HMAC-SHA256 hashed with a versioned key (kid stored per row).
   const otpHasher = new HmacOtpHasher(otpHmacKeyRing);
-  const legacyOtpHasher = new Argon2OtpHasher(argon2Config);
   const breachChecker = new HibpBreachChecker(cacheStore);
   // Priority 11: distinct secret from OTP_HMAC_SECRET — recovery codes
   // bypass the second factor entirely.
@@ -258,7 +256,7 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
   );
 
   const confirmEmailVerificationUseCase = new ConfirmEmailVerificationUseCase(
-    verificationRepo, auditRepo, otpHasher, cacheStore, legacyOtpHasher, sessionStore,
+    verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore,
   );
 
   const requestPasswordResetUseCase = new RequestPasswordResetUseCase(
@@ -267,7 +265,7 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
   );
 
   const confirmPasswordResetUseCase = new ConfirmPasswordResetUseCase(
-    userRepo, verificationRepo, sessionStore, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker, legacyOtpHasher,
+    userRepo, verificationRepo, sessionStore, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker,
   );
 
   const changePasswordUseCase = new ChangePasswordUseCase(
@@ -289,7 +287,7 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
   );
 
   const confirmPhoneVerificationUseCase = new ConfirmPhoneVerificationUseCase(
-    verificationRepo, auditRepo, otpHasher, cacheStore, legacyOtpHasher,
+    verificationRepo, auditRepo, otpHasher, cacheStore,
   );
 
   const getProfileUseCase = new GetProfileUseCase(userRepo, oauthAccountRepo, rbacService);
@@ -299,7 +297,7 @@ export async function createContainer(env: Env, redis: Redis): Promise<Container
     userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher,
   );
   const completeEmailChangeUseCase = new CompleteEmailChangeUseCase(
-    userRepo, verificationRepo, auditRepo, otpHasher, legacyOtpHasher, cacheStore, sessionStore,
+    userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionStore,
     { sessionTtlDays: env.SESSION_TTL_DAYS },
   );
   const validateSessionUseCase = new ValidateSessionUseCase(sessionStore, userRepo);

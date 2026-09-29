@@ -3,7 +3,7 @@
  */
 import type { IMfaFactorRepository, MfaFactorRecord } from '../../../ports/outbound/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { UserMfaFactor as PrismaMfaFactor } from '@prisma/client';
+import type { UserMfaFactor as PrismaMfaFactor } from '../../../generated/prisma/client.js';
 
 export class PrismaMfaFactorRepository implements IMfaFactorRepository {
   constructor(private readonly prisma: PrismaClientType) {}

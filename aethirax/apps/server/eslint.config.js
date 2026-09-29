@@ -3,7 +3,7 @@ import importPlugin from 'eslint-plugin-import';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**'],
+    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'src/generated/**', 'load/**'],
   },
   {
     files: ['**/*.ts'],
@@ -41,6 +41,23 @@ export default tseslint.config(
               target: './src/ports',
               from: ['./src/adapters', './src/infrastructure'],
               message: 'Port interfaces must not import from adapters or infrastructure.',
+            },
+            // Bounded contexts (src/contexts/<ctx>/{domain,application,ports,adapters})
+            // follow the same hexagonal rules as the legacy top-level layers.
+            {
+              target: './src/contexts/*/domain/**',
+              from: ['./src/contexts/*/adapters/**', './src/contexts/*/application/**', './src/adapters', './src/infrastructure'],
+              message: 'Context domain code must not import from application, adapters or infrastructure.',
+            },
+            {
+              target: './src/contexts/*/application/**',
+              from: ['./src/contexts/*/adapters/**', './src/adapters', './src/infrastructure'],
+              message: 'Context application code must not import from adapters or infrastructure.',
+            },
+            {
+              target: './src/contexts/*/ports/**',
+              from: ['./src/contexts/*/adapters/**', './src/adapters', './src/infrastructure'],
+              message: 'Context ports must not import from adapters or infrastructure.',
             },
           ],
         },

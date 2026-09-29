@@ -12,7 +12,7 @@ import type {
   CreateAuditLogInput,
 } from '../../../ports/outbound/index.js';
 import type { PrismaClientType } from './prisma-client.js';
-import type { Prisma, AuditActorType, AuditSeverity } from '@prisma/client';
+import type { Prisma, AuditActorType, AuditSeverity } from '../../../generated/prisma/client.js';
 
 type RoleWithPerms = {
   id: string;

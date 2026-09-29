@@ -12,7 +12,7 @@ const LOCAL_COMPROMISED_PASSWORDS = new Set([
   'admin123',
   'welcome123',
   'iloveyou',
-  'hy Lab'.toLowerCase(),
+  'aethirax',
 ]);
 
 export class HibpBreachChecker implements IBreachChecker {
@@ -57,7 +57,7 @@ export class HibpBreachChecker implements IBreachChecker {
       const response = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
         signal: controller.signal,
         headers: {
-          'User-Agent': 'hylab-auth-service',
+          'User-Agent': 'aethirax-server',
           'Add-Padding': 'true',
         },
       });

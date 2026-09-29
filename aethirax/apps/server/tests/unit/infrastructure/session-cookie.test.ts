@@ -14,7 +14,7 @@ describe('clearSessionCookie', () => {
 
     clearSessionCookie({
       set: set as { headers: Record<string, string | undefined> },
-      cookieName: '__hy_sid',
+      cookieName: 'aethirax_sid',
       domain: '.example.com',
       secure: false,
     });
@@ -22,12 +22,12 @@ describe('clearSessionCookie', () => {
     const [cookie] = getSetCookies(set);
     expect(cookie).toContain('Max-Age=0');
     expect(cookie).toContain('Domain=.example.com');
-    expect(cookie).toContain('__hy_sid=');
+    expect(cookie).toContain('aethirax_sid=');
     expect(cookie).not.toContain('__Host-');
   });
 
   // Priority 16: the session cookie is a platform-wide SSO cookie, shared
-  // across every first-party HyLab subdomain (auth, financial-core, and
+  // across every first-party subdomain (auth, products, and
   // future services) via a parent-domain `Domain` attribute. The __Host-
   // prefix forbids a Domain attribute and restricts a cookie to the exact
   // host that set it — incompatible with that requirement — so production
@@ -38,14 +38,14 @@ describe('clearSessionCookie', () => {
 
     clearSessionCookie({
       set: set as { headers: Record<string, string | undefined> },
-      cookieName: '__hy_sid',
+      cookieName: 'aethirax_sid',
       domain: '.example.com',
       secure: true,
     });
 
     const [cookie] = getSetCookies(set);
     expect(cookie).toContain('Max-Age=0');
-    expect(cookie).toContain('__hy_sid=');
+    expect(cookie).toContain('aethirax_sid=');
     expect(cookie).not.toContain('__Host-');
     expect(cookie).toContain('Domain=.example.com');
     expect(cookie).toContain('Secure');

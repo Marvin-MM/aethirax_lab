@@ -16,16 +16,16 @@ import { LoginUseCase } from '../../src/application/use-cases/login.use-case.js'
 import { LogoutUseCase } from '../../src/application/use-cases/session.use-cases.js';
 import { getPrismaClient, disconnectPrisma } from '../../src/adapters/outbound/persistence/prisma-client.js';
 import { PrismaUserRepository } from '../../src/adapters/outbound/persistence/prisma-user.repository.js';
-import { PrismaVerificationRepository } from '../../src/adapters/outbound/persistence/prisma-verification.repository.js';
 import { PrismaAuditLogRepository } from '../../src/adapters/outbound/persistence/prisma-audit-log.repository.js';
 import { PrismaAuditSubjectMapRepository } from '../../src/adapters/outbound/persistence/prisma-audit-subject-map.repository.js';
 import { RedisSessionStore } from '../../src/adapters/outbound/cache/redis-session.store.js';
 import { RedisRateLimiter, RedisLoginAttemptTracker } from '../../src/adapters/outbound/cache/redis-cache.js';
-import { Argon2PasswordHasher, Argon2OtpHasher } from '../../src/adapters/outbound/security/argon2.hashers.js';
+import { Argon2PasswordHasher } from '../../src/adapters/outbound/security/argon2.hashers.js';
+import { HmacOtpHasher } from '../../src/adapters/outbound/security/hmac-otp.hasher.js';
 import { createMockEmailSender, createMockVerificationRepo, createMockBreachChecker, createMockPreAuthTokenStore, createMockRbacService } from '../helpers/mocks.js';
 
 // Integration test environment — never use production DATABASE_URL
-const TEST_REDIS_URL = process.env['TEST_REDIS_URL'] ?? 'redis://localhost:6379';
+const TEST_REDIS_URL = process.env['REDIS_URL'] as string; // forced to the test Redis db by tests/setup/test-env.ts
 const TEST_EMAIL = `integration-${Date.now()}@test.com`;
 const TEST_PASSWORD = 'Int3gr@tion!Pass';
 
@@ -52,7 +52,7 @@ beforeAll(async () => {
 
   const argon2Config = { memoryCost: 8192, timeCost: 1, parallelism: 1 }; // Fast for tests
   const passwordHasher = new Argon2PasswordHasher(argon2Config);
-  const otpHasher = new Argon2OtpHasher(argon2Config);
+  const otpHasher = new HmacOtpHasher('integration-test-otp-hmac-secret-32-chars');
   const emailSender = createMockEmailSender();
 
   signupUseCase = new SignupUseCase(

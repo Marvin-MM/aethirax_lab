@@ -35,14 +35,14 @@ describe('ResendEmailClient (Priority 13: enqueue-only)', () => {
 
 describe('renderOutboxEmail (Priority 13)', () => {
   test('renders a known template into subject/html/text', () => {
-    const rendered = renderOutboxEmail('HyLab', 'verification_otp', { otp: '042391', ipAddress: '127.0.0.1' });
+    const rendered = renderOutboxEmail('Aethirax', 'verification_otp', { otp: '042391', ipAddress: '127.0.0.1' });
     expect(rendered.subject).toContain('Verify your email');
     expect(rendered.html).toContain('042391');
     expect(rendered.text).toContain('042391');
   });
 
   test('throws on an unknown template rather than silently sending garbage', () => {
-    expect(() => renderOutboxEmail('HyLab', 'not-a-real-template', {})).toThrow();
+    expect(() => renderOutboxEmail('Aethirax', 'not-a-real-template', {})).toThrow();
   });
 });
 
@@ -61,7 +61,7 @@ describe('EmailOutboxWorker (Priority 13)', () => {
 
     const sent: unknown[] = [];
     const resendStub = { send: async (input: unknown) => { sent.push(input); return { id: 'resend-message-1' }; } };
-    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'HyLab', OUTBOX_KEY);
+    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'Aethirax', OUTBOX_KEY);
 
     await (worker as unknown as { run(): Promise<void> }).run();
 
@@ -78,7 +78,7 @@ describe('EmailOutboxWorker (Priority 13)', () => {
     const rowId = [...outboxRepo.rows.keys()][0]!;
 
     const resendStub = { send: async () => { throw new Error('Resend API down'); } };
-    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'HyLab', OUTBOX_KEY);
+    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'Aethirax', OUTBOX_KEY);
     const runOnce = () => (worker as unknown as { run(): Promise<void> }).run();
 
     // Force the row back to 'pending' before each run since claimBatch
@@ -109,7 +109,7 @@ describe('EmailOutboxWorker (Priority 13)', () => {
 
     const sent: unknown[] = [];
     const resendStub = { send: async (input: unknown) => { sent.push(input); return { id: 'resend-message-1' }; } };
-    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'HyLab', OUTBOX_KEY);
+    const worker = new EmailOutboxWorker(outboxRepo, resendStub, 'Aethirax', OUTBOX_KEY);
 
     await (worker as unknown as { run(): Promise<void> }).run();
 

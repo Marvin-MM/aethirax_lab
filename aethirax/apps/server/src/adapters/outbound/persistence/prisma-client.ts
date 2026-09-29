@@ -10,7 +10,7 @@
  * configured maximum multiplied by the number of replicas.
  */
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from '../../../generated/prisma/client.js';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool, type PoolConfig } from 'pg';
 import { logger } from '../../../infrastructure/logger.js';
@@ -23,13 +23,13 @@ interface AuthDatabaseState {
 }
 
 const globalDatabaseState = globalThis as typeof globalThis & {
-  __hylabAuthDatabaseState?: AuthDatabaseState;
+  __aethiraxDatabaseState?: AuthDatabaseState;
 };
-const databaseState = globalDatabaseState.__hylabAuthDatabaseState ?? {
+const databaseState = globalDatabaseState.__aethiraxDatabaseState ?? {
   prisma: null,
   pool: null,
 };
-globalDatabaseState.__hylabAuthDatabaseState = databaseState;
+globalDatabaseState.__aethiraxDatabaseState = databaseState;
 
 const DEFAULT_POOL_MAX = 3;
 const DEFAULT_POOL_IDLE_TIMEOUT_MS = 60_000;

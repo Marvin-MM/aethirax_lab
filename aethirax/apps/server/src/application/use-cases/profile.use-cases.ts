@@ -237,7 +237,6 @@ export class CompleteEmailChangeUseCase {
     private readonly verificationRepo: IVerificationRepository,
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
-    private readonly legacyOtpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
     private readonly sessionStore: ISessionStore,
     private readonly config: { sessionTtlDays: number },
@@ -260,7 +259,7 @@ export class CompleteEmailChangeUseCase {
     const result = await this.verificationRepo.verifyEmailOtpTransaction({
       userId: params.userId,
       type: 'email_change',
-      verifyFn: async (otpHash: string, algorithm: 'hmac_sha256' | 'argon2id', otpSecretKid: string) => {
+      verifyFn: async (otpHash: string, otpSecretKid: string) => {
         const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:email_change:${params.userId}`;
         const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
         // Authenticated flow — accurate max-attempts error is safe here
@@ -268,8 +267,7 @@ export class CompleteEmailChangeUseCase {
         if (attempts > OTP_MAX_ATTEMPTS) {
           throw new OtpError('Maximum verification attempts exceeded. Please request a new code.', 'OTP_MAX_ATTEMPTS');
         }
-        const hasher = algorithm === 'argon2id' ? this.legacyOtpHasher : this.otpHasher;
-        return hasher.verify(otpHash, params.otp, otpSecretKid);
+        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
       },
       onSuccess: async (_tx) => {
         await this.userRepo.update(params.userId, {

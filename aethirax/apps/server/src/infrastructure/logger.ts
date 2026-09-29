@@ -58,7 +58,7 @@ export const logger = pino(
       error: pino.stdSerializers.err,
     },
     base: {
-      service: 'auth-service',
+      service: 'aethirax-server',
       version: '1.0.0',
     },
   },
