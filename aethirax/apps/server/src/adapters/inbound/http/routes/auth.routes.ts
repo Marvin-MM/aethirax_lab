@@ -4,6 +4,7 @@
  * when routes are defined outside the main Elysia instance.
  */
 import Elysia from 'elysia';
+import { randomBytes } from 'node:crypto';
 import { signupSchema, loginSchema, stepUpSchema, mfaVerifySchema } from '../schemas/index.js';
 import { successResponse } from '../middleware/error-handler.js';
 import { setSessionCookie, clearSessionCookie, requireAuth, type AuthContext, type CookieSameSite } from '../middleware/session.middleware.js';
@@ -20,6 +21,32 @@ import type {
 } from '../../../../application/use-cases/session.use-cases.js';
 import type { StepUpUseCase, VerifyMfaChallengeUseCase } from '../../../../application/use-cases/mfa.use-cases.js';
 import type { KeyLike } from '../../../../shared/crypto/key-ring.js';
+import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
+import { effectiveCookieName } from '../middleware/session.middleware.js';
+import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../../../shared/constants.js';
+
+/**
+ * Browser binding for the MFA step of the legacy password login: an
+ * HttpOnly cookie holding a random secret, whose hash is stored with the
+ * pre-auth token. Host-only, Path=/, SameSite=Strict (only ever sent back to
+ * this API by the same site).
+ */
+const MFA_BINDING_COOKIE_BASE = 'aethirax_mfa_binding';
+
+function mfaBindingCookieName(secure: boolean): string {
+  return effectiveCookieName(MFA_BINDING_COOKIE_BASE, secure);
+}
+
+function mfaBindingCookie(secure: boolean, value: string, maxAgeSeconds: number): string {
+  return [
+    `${mfaBindingCookieName(secure)}=${value}`,
+    'HttpOnly',
+    secure ? 'Secure' : '',
+    'SameSite=Strict',
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+  ].filter(Boolean).join('; ');
+}
 
 interface AuthRoutesDeps {
   signupUseCase: SignupUseCase;
@@ -90,6 +117,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
       const parsed = loginSchema.parse(body);
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
+      const browserBinding = randomBytes(32).toString('base64url');
 
       const result = await deps.loginUseCase.execute({
         email: parsed.email,
@@ -97,12 +125,14 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
         rememberMe: parsed.remember_me,
         userAgent,
         ipAddress: ip,
+        browserBinding,
       });
 
-      // Priority 11: MFA-enabled accounts don't get a session yet — no
-      // cookie is set, the client must complete /mfa/verify with the
-      // pre-auth token.
+      // MFA-enabled accounts don't get a session yet: the client completes
+      // /mfa/verify with the pre-auth token FROM THIS BROWSER (the binding
+      // cookie set here must accompany the token).
       if (result.mfaRequired) {
+        appendSetCookie(set, mfaBindingCookie(process.env['NODE_ENV'] !== 'development', browserBinding, PRE_AUTH_TOKEN_TTL_SECONDS));
         return successResponse({ mfaRequired: true, preAuthToken: result.preAuthToken });
       }
 
@@ -220,10 +250,12 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
     // by /login. No session exists yet — this route is intentionally NOT
     // behind requireAuth.
     .post('/mfa/verify', async (ctx) => {
-      const { body, set, request, server } = ctx;
+      const { body, set, request, server, cookie } = ctx;
       const parsed = mfaVerifySchema.parse(body);
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
+      const secure = process.env['NODE_ENV'] !== 'development';
+      const bindingValue = cookie[mfaBindingCookieName(secure)]?.value;
 
       const result = await deps.verifyMfaChallengeUseCase.execute({
         preAuthToken: parsed.pre_auth_token,
@@ -231,7 +263,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
         rememberMe: parsed.remember_me,
         ipAddress: ip,
         userAgent,
+        ...(typeof bindingValue === 'string' && bindingValue && { browserBinding: bindingValue }),
       });
+      appendSetCookie(set, mfaBindingCookie(secure, '', 0));
 
       const ttlSeconds = (parsed.remember_me ? deps.rememberMeTtlDays : deps.sessionTtlDays) * 24 * 60 * 60;
 

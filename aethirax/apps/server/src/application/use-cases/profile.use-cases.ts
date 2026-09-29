@@ -14,6 +14,7 @@ import type {
 import { Email } from '../../domain/value-objects/email.js';
 import { Username } from '../../domain/value-objects/username.js';
 import { PhoneNumber } from '../../domain/value-objects/phone-number.js';
+import { Password } from '../../domain/value-objects/password.js';
 import { NotFoundError, ConflictError, AuthError, OtpError } from '../../shared/errors/index.js';
 import { AuditEventType, type UserProfile, type OAuthProvider } from '../../shared/types/index.js';
 import { toPublicUser } from '../mappers/public-user.mapper.js';
@@ -176,7 +177,7 @@ export class RequestEmailChangeUseCase {
       );
     }
 
-    const validPassword = await this.passwordHasher.verify(user.passwordHash, params.password);
+    const validPassword = await this.passwordHasher.verify(user.passwordHash, Password.fromRaw(params.password).rawValue);
     if (!validPassword) {
       throw new AuthError('Password is incorrect.', 'INVALID_CREDENTIALS', 401);
     }

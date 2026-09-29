@@ -10,6 +10,11 @@ let redisInstance: Redis | null = null;
 export function createRedisClient(redisUrl: string, password?: string): Redis {
   const client = new Redis(redisUrl, {
     password: password || undefined,
+    // Every key this service writes lives under one namespace, so Aethirax
+    // can share a Redis deployment safely and its keys are easy to audit.
+    // ioredis applies the prefix to all command keys, including Lua KEYS[]
+    // (no script in this codebase builds key names from ARGV).
+    keyPrefix: REDIS_KEY_PREFIX,
     maxRetriesPerRequest: 3,
     enableReadyCheck: true,
     retryStrategy: (times) => {
@@ -60,6 +65,9 @@ export function getRedisClient(): Redis {
   }
   return redisInstance;
 }
+
+/** Namespace for every Redis key written by Aethirax. */
+export const REDIS_KEY_PREFIX = 'aethirax:';
 
 export function initRedis(redisUrl: string, password?: string): Redis {
   redisInstance = createRedisClient(redisUrl, password);

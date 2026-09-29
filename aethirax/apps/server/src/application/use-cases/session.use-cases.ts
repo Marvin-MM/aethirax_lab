@@ -10,6 +10,16 @@ export interface LogoutInput {
   userId: string;
   ipAddress: string;
   userAgent: string;
+  /** Set when a service (not the user) initiated the revocation, e.g. over gRPC. */
+  serviceCaller?: { identity: string | null };
+}
+
+function actorFields(input: LogoutInput): { actorType?: 'service'; serviceCallerIdentity?: string } {
+  if (!input.serviceCaller) return {};
+  return {
+    actorType: 'service',
+    ...(input.serviceCaller.identity && { serviceCallerIdentity: input.serviceCaller.identity }),
+  };
 }
 
 export class LogoutUseCase {
@@ -61,6 +71,7 @@ export class LogoutAllUseCase {
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
       metadata: { revokedCount },
+      ...actorFields(input),
     });
     void this.auditRepo.create({
       id: crypto.randomUUID(),
@@ -69,6 +80,7 @@ export class LogoutAllUseCase {
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
       metadata: { newVersion },
+      ...actorFields(input),
     });
 
     return revokedCount;

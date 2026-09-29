@@ -112,9 +112,7 @@ async function bootstrap() {
       logger.warn('[Security] Running production gRPC without mTLS! Traffic is protected only by the shared SERVICE_SECRET. This is acceptable only if the network is isolated (e.g. single-node K3s cluster).');
     }
   }
-  const methodScopes = env.GRPC_METHOD_SCOPES_JSON
-    ? JSON.parse(env.GRPC_METHOD_SCOPES_JSON) as Record<string, string[]>
-    : undefined;
+  const methodScopes = env.GRPC_METHOD_SCOPES_JSON;
   const { server: grpcServer } = await createGrpcServer(
     env.GRPC_PORT,
     {

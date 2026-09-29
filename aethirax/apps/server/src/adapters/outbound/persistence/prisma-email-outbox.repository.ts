@@ -48,10 +48,11 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
           created_at: Date;
           sent_at: Date | null;
           locked_at: Date | null;
+          lease_id: string | null;
           provider_message_id: string | null;
         }>
       >`
-        SELECT id, to_address, template, payload, status, attempts, idempotency_key, last_error, available_at, created_at, sent_at, locked_at, provider_message_id
+        SELECT id, to_address, template, payload, status, attempts, idempotency_key, last_error, available_at, created_at, sent_at, locked_at, lease_id, provider_message_id
         FROM email_outbox
         WHERE (status = 'pending' AND available_at <= NOW())
            OR (status = 'processing' AND locked_at < NOW() - INTERVAL '10 minutes')
@@ -62,45 +63,62 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
 
       if (rows.length === 0) return [];
 
+      // One lease per claim: a worker that loses its lease (row reclaimed
+      // after the 10-minute stale window) can no longer overwrite the
+      // outcome written by the new owner.
+      const leaseId = crypto.randomUUID();
+      const lockedAt = new Date();
       await tx.emailOutbox.updateMany({
         where: { id: { in: rows.map((r) => r.id) } },
-        data: { status: 'processing', locked_at: new Date() },
+        data: { status: 'processing', locked_at: lockedAt, lease_id: leaseId },
       });
 
-      return rows.map((r) => this.toDomain({ ...r, status: 'processing' }));
+      return rows.map((r) => this.toDomain({ ...r, status: 'processing', locked_at: lockedAt, lease_id: leaseId }));
     });
   }
 
-  async markSent(id: string, redactedPayload: Record<string, unknown>, providerMessageId: string): Promise<void> {
-    await this.prisma.emailOutbox.update({
-      where: { id },
-      data: { status: 'sent', sent_at: new Date(), locked_at: null, provider_message_id: providerMessageId, payload: redactedPayload as never },
+  async markSent(id: string, leaseId: string, redactedPayload: Record<string, unknown>, providerMessageId: string): Promise<boolean> {
+    const { count } = await this.prisma.emailOutbox.updateMany({
+      where: { id, lease_id: leaseId, status: 'processing' },
+      data: { status: 'sent', sent_at: new Date(), locked_at: null, lease_id: null, provider_message_id: providerMessageId, payload: redactedPayload as never },
     });
+    return count === 1;
   }
 
-  async markFailedExpired(id: string, error: string, redactedPayload: Record<string, unknown>): Promise<void> {
-    await this.prisma.emailOutbox.update({
-      where: { id },
+  async markFailedExpired(id: string, leaseId: string, error: string, redactedPayload: Record<string, unknown>): Promise<boolean> {
+    const { count } = await this.prisma.emailOutbox.updateMany({
+      where: { id, lease_id: leaseId, status: 'processing' },
       data: {
         status: 'failed',
         last_error: error.slice(0, 2000),
         payload: redactedPayload as never,
         locked_at: null,
+        lease_id: null,
       },
     });
+    return count === 1;
   }
 
-  async markFailedOrRetry(id: string, error: string, nextAvailableAt: Date | null): Promise<void> {
-    await this.prisma.emailOutbox.update({
-      where: { id },
+  async markFailedOrRetry(
+    id: string,
+    leaseId: string,
+    error: string,
+    nextAvailableAt: Date | null,
+    redactedPayload?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const { count } = await this.prisma.emailOutbox.updateMany({
+      where: { id, lease_id: leaseId, status: 'processing' },
       data: {
         attempts: { increment: 1 },
         last_error: error.slice(0, 2000),
         status: nextAvailableAt ? 'pending' : 'failed',
         locked_at: null,
+        lease_id: null,
         ...(nextAvailableAt && { available_at: nextAvailableAt }),
+        ...(!nextAvailableAt && redactedPayload && { payload: redactedPayload as never }),
       },
     });
+    return count === 1;
   }
 
   async getDeliveryStats(): Promise<{ pendingSecurityEmails: number; failedSecurityEmails: number; stuckSecurityEmails: number }> {
@@ -132,6 +150,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
     created_at: Date;
     sent_at: Date | null;
     locked_at: Date | null;
+    lease_id: string | null;
     provider_message_id: string | null;
   }): EmailOutboxRecord {
     return {
@@ -147,6 +166,7 @@ export class PrismaEmailOutboxRepository implements IEmailOutboxRepository {
       createdAt: record.created_at,
       sentAt: record.sent_at,
       lockedAt: record.locked_at,
+      leaseId: record.lease_id,
       providerMessageId: record.provider_message_id,
     };
   }

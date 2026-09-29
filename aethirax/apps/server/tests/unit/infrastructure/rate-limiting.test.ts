@@ -65,3 +65,23 @@ describe('FailsafeRateLimiter (Priority 8: never fails open)', () => {
     expect(fallbackCalled).toBe(true);
   });
 });
+
+describe('InMemoryRateLimiter memory bounds', () => {
+  test('sweeps expired counters and fails closed for new keys once the table is full', async () => {
+    const { InMemoryRateLimiter } = await import('../../../src/adapters/outbound/cache/in-memory-rate-limiter.js');
+    const limiter = new InMemoryRateLimiter({ expectedReplicas: 1, maxKeys: 3 });
+    for (const key of ['a', 'b', 'c']) expect((await limiter.check(key, 10, 60_000)).allowed).toBe(true);
+    // Table full, nothing expired → a brand-new key is refused.
+    expect((await limiter.check('d', 10, 60_000)).allowed).toBe(false);
+    // Existing keys keep working.
+    expect((await limiter.check('a', 10, 60_000)).allowed).toBe(true);
+
+    const expiring = new InMemoryRateLimiter({ expectedReplicas: 1, maxKeys: 2 });
+    await expiring.check('x', 10, 1);
+    await expiring.check('y', 10, 1);
+    await Bun.sleep(5);
+    // Full table triggers a sweep; both counters expired → room for new keys.
+    expect((await expiring.check('z', 10, 60_000)).allowed).toBe(true);
+    expect(expiring.size).toBe(1);
+  });
+});

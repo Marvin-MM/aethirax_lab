@@ -51,10 +51,23 @@ export class PrismaMfaFactorRepository implements IMfaFactorRepository {
     });
   }
 
+  /**
+   * Activates a pending factor and, in the same transaction, revokes every
+   * other active factor of the same type for that user: re-enrolling an
+   * authenticator app replaces the previous one instead of leaving two
+   * valid TOTP secrets behind.
+   */
   async activate(id: string): Promise<void> {
-    await this.prisma.userMfaFactor.update({
-      where: { id },
-      data: { status: 'active', activated_at: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      const factor = await tx.userMfaFactor.findUniqueOrThrow({ where: { id }, select: { user_id: true, type: true } });
+      await tx.userMfaFactor.updateMany({
+        where: { user_id: factor.user_id, type: factor.type, status: 'active', NOT: { id } },
+        data: { status: 'revoked' },
+      });
+      await tx.userMfaFactor.update({
+        where: { id },
+        data: { status: 'active', activated_at: new Date(), expires_at: null },
+      });
     });
   }
 

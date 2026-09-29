@@ -458,6 +458,7 @@ export function createMockEmailOutboxRepo(
         createdAt: new Date(),
         sentAt: null,
         lockedAt: null,
+        leaseId: null,
         providerMessageId: null,
       });
     },
@@ -465,27 +466,35 @@ export function createMockEmailOutboxRepo(
       const claimed = [...rows.values()]
         .filter((r) => r.status === 'pending' && r.availableAt <= new Date())
         .slice(0, limit);
-      for (const r of claimed) rows.set(r.id, { ...r, status: 'processing', lockedAt: new Date() });
-      return claimed.map((r) => ({ ...r, status: 'processing' as const, lockedAt: new Date() }));
+      const leaseId = crypto.randomUUID();
+      for (const r of claimed) rows.set(r.id, { ...r, status: 'processing', lockedAt: new Date(), leaseId });
+      return claimed.map((r) => ({ ...r, status: 'processing' as const, lockedAt: new Date(), leaseId }));
     },
-    markSent: async (id: string, redactedPayload, providerMessageId) => {
+    markSent: async (id: string, leaseId: string, redactedPayload, providerMessageId) => {
       const r = rows.get(id);
-      if (r) rows.set(id, { ...r, status: 'sent', sentAt: new Date(), lockedAt: null, providerMessageId, payload: redactedPayload });
+      if (!r || r.leaseId !== leaseId) return false;
+      rows.set(id, { ...r, status: 'sent', sentAt: new Date(), lockedAt: null, leaseId: null, providerMessageId, payload: redactedPayload });
+      return true;
     },
-    markFailedExpired: async (id: string, error: string, redactedPayload) => {
+    markFailedExpired: async (id: string, leaseId: string, error: string, redactedPayload) => {
       const r = rows.get(id);
-      if (r) rows.set(id, { ...r, status: 'failed', lastError: error, payload: redactedPayload });
+      if (!r || r.leaseId !== leaseId) return false;
+      rows.set(id, { ...r, status: 'failed', lastError: error, payload: redactedPayload, leaseId: null });
+      return true;
     },
-    markFailedOrRetry: async (id: string, error: string, nextAvailableAt: Date | null) => {
+    markFailedOrRetry: async (id: string, leaseId: string, error: string, nextAvailableAt: Date | null, redactedPayload) => {
       const r = rows.get(id);
-      if (!r) return;
+      if (!r || r.leaseId !== leaseId) return false;
       rows.set(id, {
         ...r,
         attempts: r.attempts + 1,
         lastError: error,
         status: nextAvailableAt ? 'pending' : 'failed',
         availableAt: nextAvailableAt ?? r.availableAt,
+        leaseId: null,
+        ...(!nextAvailableAt && redactedPayload && { payload: redactedPayload }),
       });
+      return true;
     },
     ...overrides,
   };

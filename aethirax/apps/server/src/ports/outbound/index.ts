@@ -424,6 +424,7 @@ export interface IMfaFactorRepository {
   findPendingTotpByUserId(userId: string): Promise<MfaFactorRecord | null>;
   /** Expires/revokes any existing pending factor for this user — only one pending factor at a time. */
   expireAllPendingForUser(userId: string): Promise<void>;
+  /** Activates the factor and atomically revokes any other active factor of the same type for the user. */
   activate(id: string): Promise<void>;
   revokeAllForUser(userId: string): Promise<void>;
   touchLastUsedAt(id: string): Promise<void>;
@@ -457,6 +458,12 @@ export interface PreAuthTokenData {
   userId: string;
   email: string;
   requestId: string;
+  /**
+   * SHA-256 of the browser-binding secret (HttpOnly cookie set when the
+   * password step succeeded) and the User-Agent. When present, the MFA step
+   * must be completed from the same browser; a leaked token alone is useless.
+   */
+  bindingHash?: string;
 }
 
 export interface IPreAuthTokenStore {
@@ -488,6 +495,8 @@ export interface EmailOutboxRecord {
   createdAt: Date;
   sentAt: Date | null;
   lockedAt: Date | null;
+  /** Set when the row is claimed; every later write must present it (lease ownership). */
+  leaseId: string | null;
   providerMessageId: string | null;
 }
 
@@ -503,12 +512,21 @@ export interface IEmailOutboxRepository {
   enqueue(input: EnqueueEmailInput): Promise<void>;
   /** Atomically claims up to `limit` pending-and-due rows via SELECT ... FOR UPDATE SKIP LOCKED, marking them 'processing'. */
   claimBatch(limit: number): Promise<EmailOutboxRecord[]>;
+  /**
+   * All mark* writes are conditional on the lease the row was claimed with:
+   * they return false (and change nothing) when the lease was lost, e.g.
+   * because a stale 'processing' row was reclaimed by another worker.
+   */
   /** Marks sent and redacts the payload in the same write — raw OTPs must never remain at rest after delivery. */
-  markSent(id: string, redactedPayload: Record<string, unknown>, providerMessageId: string): Promise<void>;
+  markSent(id: string, leaseId: string, redactedPayload: Record<string, unknown>, providerMessageId: string): Promise<boolean>;
   /** Marks permanently failed and redacts payload when sensitive delivery material has expired. */
-  markFailedExpired(id: string, error: string, redactedPayload: Record<string, unknown>): Promise<void>;
-  /** Increments attempts; sets a new availableAt (backoff) or marks 'failed' once attempts exceed the max. */
-  markFailedOrRetry(id: string, error: string, nextAvailableAt: Date | null): Promise<void>;
+  markFailedExpired(id: string, leaseId: string, error: string, redactedPayload: Record<string, unknown>): Promise<boolean>;
+  /**
+   * Increments attempts; sets a new availableAt (backoff) or, when
+   * `nextAvailableAt` is null, marks 'failed' and replaces the payload with
+   * `redactedPayload` so no sensitive material stays at rest.
+   */
+  markFailedOrRetry(id: string, leaseId: string, error: string, nextAvailableAt: Date | null, redactedPayload?: Record<string, unknown>): Promise<boolean>;
   getDeliveryStats?(): Promise<{ pendingSecurityEmails: number; failedSecurityEmails: number; stuckSecurityEmails: number }>;
 }
 

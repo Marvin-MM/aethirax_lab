@@ -47,3 +47,23 @@ describe('GitHubOAuthProvider.getUserProfile (Priority 12)', () => {
     await expect(provider.getUserProfile('token')).rejects.toThrow(/verified primary email/i);
   });
 });
+
+describe('social provider authorization requests (Phase 1)', () => {
+  test('GitHub sends a PKCE S256 challenge', async () => {
+    const provider = new GitHubOAuthProvider({ clientId: 'id', clientSecret: 'secret', redirectUri: 'https://app/cb' });
+    const params = await provider.generateAuthorizationParams();
+    const url = new URL(params.authUrl);
+    expect(url.searchParams.get('code_challenge')).toBe(params.codeChallenge);
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+  });
+
+  test('Google does not request offline access or forced consent, and always sends a nonce', async () => {
+    const { GoogleOAuthProvider } = await import('../../../src/adapters/outbound/oauth/oauth-providers.js');
+    const provider = new GoogleOAuthProvider({ clientId: 'id', clientSecret: 'secret', redirectUri: 'https://app/cb' });
+    const params = await provider.generateAuthorizationParams();
+    const url = new URL(params.authUrl);
+    expect(url.searchParams.get('access_type')).toBeNull();
+    expect(url.searchParams.get('prompt')).toBeNull();
+    expect(url.searchParams.get('nonce')).toBe(params.nonce!);
+  });
+});

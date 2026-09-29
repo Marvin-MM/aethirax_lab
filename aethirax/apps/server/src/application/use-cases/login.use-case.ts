@@ -24,7 +24,8 @@ import type {
   IPreAuthTokenStore,
 } from '../../ports/outbound/index.js';
 import { Email } from '../../domain/value-objects/email.js';
-import { checkPasswordStrength } from '../../domain/value-objects/password.js';
+import { sha256Hex } from '../../shared/crypto/hash.js';
+import { checkPasswordStrength, Password } from '../../domain/value-objects/password.js';
 import { Session } from '../../domain/entities/session.js';
 import { InvalidCredentialsError } from '../../shared/errors/index.js';
 import { AuditEventType } from '../../shared/types/index.js';
@@ -47,6 +48,8 @@ export interface LoginInput {
   rememberMe?: boolean;
   userAgent: string;
   ipAddress: string;
+  /** Random per-attempt secret the route also sets as an HttpOnly cookie; binds the MFA challenge to this browser. */
+  browserBinding?: string;
 }
 
 export type LoginOutput =
@@ -95,7 +98,7 @@ export class LoginUseCase {
 
     // Always run exactly one Argon2 verify, real hash or dummy — this is
     // what equalizes response timing, not an artificial sleep.
-    const isValid = await this.passwordHasher.verify(user?.passwordHash ?? DUMMY_HASH, input.password);
+    const isValid = await this.passwordHasher.verify(user?.passwordHash ?? DUMMY_HASH, Password.fromRaw(input.password).rawValue);
 
     if (throttled || !user || !isValid || !user.isActive) {
       if (user) {
@@ -159,7 +162,12 @@ export class LoginUseCase {
       });
 
       const preAuthToken = await this.preAuthTokenStore.create(
-        { userId: user.id, email: user.email, requestId: crypto.randomUUID() },
+        {
+          userId: user.id,
+          email: user.email,
+          requestId: crypto.randomUUID(),
+          ...(input.browserBinding && { bindingHash: sha256Hex(input.browserBinding, input.userAgent) }),
+        },
         PRE_AUTH_TOKEN_TTL_SECONDS,
       );
 

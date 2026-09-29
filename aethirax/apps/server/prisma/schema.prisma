@@ -156,7 +156,6 @@ model User {
   oauth_accounts      OAuthAccount[]
   email_verifications EmailVerification[]
   phone_verifications PhoneVerification[]
-  audit_logs          AuditLog[]
   mfa_factors         UserMfaFactor[]
   recovery_codes      UserRecoveryCode[]
 
@@ -299,6 +298,8 @@ model EmailOutbox {
   created_at      DateTime          @default(now()) @db.Timestamptz
   sent_at         DateTime?         @db.Timestamptz
   locked_at       DateTime?         @db.Timestamptz
+  // Lease token stamped by claimBatch; every later write must match it.
+  lease_id        String?           @db.Uuid
   provider_message_id String?       @db.VarChar(255)
 
   @@index([status, available_at])
@@ -340,9 +341,9 @@ model AuditLog {
   severity                AuditSeverity   @default(info)
   created_at              DateTime        @default(now()) @db.Timestamptz
 
-  // Relations — intentionally NOT a Prisma-managed FK with cascade: the
-  // immutable audit row must survive user deletion. See audit_subject_map.
-  user User? @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  // user_id is a plain UUID with NO foreign key: immutable audit history must
+  // survive hard deletion of the user row. Identity is resolved (and
+  // pseudonymised) only through audit_subject_map.
 
   @@index([user_id, created_at(sort: Desc)])
   @@index([event_type, created_at(sort: Desc)])

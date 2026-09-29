@@ -26,27 +26,37 @@ const BASE_STYLES = `
   .security-info strong { color: #374151; }
 `;
 
+/** Escapes text for safe interpolation into HTML element content and attribute values. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function wrapHtml(content: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${BRAND_NAME}</title>
+  <title>${escapeHtml(BRAND_NAME)}</title>
   <style>${BASE_STYLES}</style>
 </head>
 <body>
   <div style="padding: 24px;">
     <div class="container">
       <div class="header">
-        <h1>${BRAND_NAME}</h1>
+        <h1>${escapeHtml(BRAND_NAME)}</h1>
       </div>
       <div class="body">
         ${content}
       </div>
       <div class="footer">
-        <p>This email was sent by ${BRAND_NAME}. If you did not request this, please ignore this email.<br />
-        &copy; ${new Date().getFullYear()} ${BRAND_NAME}. All rights reserved.</p>
+        <p>This email was sent by ${escapeHtml(BRAND_NAME)}. If you did not request this, please ignore this email.<br />
+        &copy; ${new Date().getFullYear()} ${escapeHtml(BRAND_NAME)}. All rights reserved.</p>
       </div>
     </div>
   </div>
@@ -63,14 +73,14 @@ export function emailVerificationTemplate(otp: string, ipAddress: string): { htm
     <h2>Verify your email address</h2>
     <p>Thanks for signing up! Please use the following code to verify your email address.</p>
     <div class="otp-box">
-      <div class="otp-code">${otp}</div>
+      <div class="otp-code">${escapeHtml(otp)}</div>
       <div class="otp-expiry">This code expires in <strong>10 minutes</strong></div>
     </div>
     <div class="alert-box">
-      <p>⚠️ If you did not create an account with ${BRAND_NAME}, please ignore this email. Your email address will not be used.</p>
+      <p>⚠️ If you did not create an account with ${escapeHtml(BRAND_NAME)}, please ignore this email. Your email address will not be used.</p>
     </div>
     <div class="security-info">
-      <strong>Request info:</strong> This request came from IP <code>${ipAddress}</code>. 
+      <strong>Request info:</strong> This request came from IP <code>${escapeHtml(ipAddress)}</code>. 
       If this wasn't you, no action is needed — the code will expire automatically.
     </div>
   `);
@@ -98,9 +108,9 @@ export function passwordResetTemplate(otp: string, ipAddress: string): { html: s
   const timestamp = new Date().toUTCString();
   const html = wrapHtml(`
     <h2>Reset your password</h2>
-    <p>We received a request to reset the password for your ${BRAND_NAME} account. Use the code below to proceed.</p>
+    <p>We received a request to reset the password for your ${escapeHtml(BRAND_NAME)} account. Use the code below to proceed.</p>
     <div class="otp-box">
-      <div class="otp-code">${otp}</div>
+      <div class="otp-code">${escapeHtml(otp)}</div>
       <div class="otp-expiry">This code expires in <strong>10 minutes</strong></div>
     </div>
     <div class="alert-box">
@@ -108,8 +118,8 @@ export function passwordResetTemplate(otp: string, ipAddress: string): { html: s
       This code will expire automatically — no action is required on your part.</p>
     </div>
     <div class="security-info">
-      <p><strong>Time:</strong> ${timestamp}</p>
-      <p><strong>IP Address:</strong> ${ipAddress}</p>
+      <p><strong>Time:</strong> ${escapeHtml(timestamp)}</p>
+      <p><strong>IP Address:</strong> ${escapeHtml(ipAddress)}</p>
       <p>If this was not you, we recommend changing your password immediately after this code expires.</p>
     </div>
   `);
@@ -136,9 +146,9 @@ If you did not request a password reset, you can ignore this email. The code wil
 
 export function welcomeTemplate(firstName: string): { html: string; text: string } {
   const html = wrapHtml(`
-    <h2>Welcome to ${BRAND_NAME}, ${firstName}! 🎉</h2>
+    <h2>Welcome to ${escapeHtml(BRAND_NAME)}, ${escapeHtml(firstName)}! 🎉</h2>
     <p>Your email has been verified and your account is fully set up.</p>
-    <p>You can now access all features of ${BRAND_NAME}. We're excited to have you on board.</p>
+    <p>You can now access all features of ${escapeHtml(BRAND_NAME)}. We're excited to have you on board.</p>
     <p>If you have any questions or need help, feel free to reach out to our support team.</p>
   `);
 
@@ -166,11 +176,11 @@ export function passwordChangedTemplate(
   const timeStr = timestamp.toUTCString();
   const html = wrapHtml(`
     <h2>Your password was changed</h2>
-    <p>Hi ${firstName}, this is a security notice that your ${BRAND_NAME} account password was recently changed.</p>
+    <p>Hi ${escapeHtml(firstName)}, this is a security notice that your ${escapeHtml(BRAND_NAME)} account password was recently changed.</p>
     <div class="security-info">
-      <p><strong>Time:</strong> ${timeStr}</p>
-      <p><strong>IP Address:</strong> ${ipAddress}</p>
-      <p><strong>Device:</strong> ${userAgent.slice(0, 80)}</p>
+      <p><strong>Time:</strong> ${escapeHtml(timeStr)}</p>
+      <p><strong>IP Address:</strong> ${escapeHtml(ipAddress)}</p>
+      <p><strong>Device:</strong> ${escapeHtml(userAgent.slice(0, 80))}</p>
     </div>
     <div class="alert-box">
       <p>⚠️ If you did not make this change, your account may be compromised. 
@@ -207,11 +217,11 @@ export function newDeviceLoginTemplate(
   const timeStr = timestamp.toUTCString();
   const html = wrapHtml(`
     <h2>New login from an unrecognized device</h2>
-    <p>Hi ${firstName}, we noticed a login to your ${BRAND_NAME} account from a device or location we don't recognize.</p>
+    <p>Hi ${escapeHtml(firstName)}, we noticed a login to your ${escapeHtml(BRAND_NAME)} account from a device or location we don't recognize.</p>
     <div class="security-info">
-      <p><strong>Time:</strong> ${timeStr}</p>
-      <p><strong>IP Address:</strong> ${ipAddress}</p>
-      <p><strong>Device:</strong> ${userAgent.slice(0, 80)}</p>
+      <p><strong>Time:</strong> ${escapeHtml(timeStr)}</p>
+      <p><strong>IP Address:</strong> ${escapeHtml(ipAddress)}</p>
+      <p><strong>Device:</strong> ${escapeHtml(userAgent.slice(0, 80))}</p>
     </div>
     <div class="alert-box">
       <p>⚠️ If this was not you, please <a href="${process.env['FRONTEND_URL'] ?? '#'}/auth/reset-password" style="color: #b45309; font-weight: 600;">reset your password immediately</a> and revoke all sessions.</p>
@@ -244,10 +254,10 @@ export function accountInviteTemplate(
   inviteUrl: string,
 ): { html: string; text: string } {
   const html = wrapHtml(`
-    <h2>You've been invited to join ${BRAND_NAME}</h2>
-    <p>${inviterName} has invited you to join the ${BRAND_NAME} platform.</p>
+    <h2>You've been invited to join ${escapeHtml(BRAND_NAME)}</h2>
+    <p>${escapeHtml(inviterName)} has invited you to join the ${escapeHtml(BRAND_NAME)} platform.</p>
     <p style="text-align: center; margin: 32px 0;">
-      <a href="${inviteUrl}" class="btn">Accept Invitation</a>
+      <a href="${escapeHtml(inviteUrl)}" class="btn">Accept Invitation</a>
     </p>
     <p>This invitation link will expire in 7 days. If you were not expecting this invitation, you can safely ignore this email.</p>
   `);

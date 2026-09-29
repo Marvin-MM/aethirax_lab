@@ -101,23 +101,23 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 ### 2.1 Phase 1: prior remediation baseline (§5)
 | Requirement | Status | Where / gap |
 |---|---|---|
-| Redis down → session validation fails closed; no JWT fallback; `/health/ready` unhealthy | partial | session store behind the breaker (`circuit-breaker-session.store.ts`); login tracker, cache store and pre-auth store are not, so they 500 instead of degrading |
+| Redis down → session validation fails closed; no JWT fallback; `/health/ready` unhealthy | present | one shared breaker for every Redis adapter (`circuit-breaker-session.store.ts` `withBreaker`, wired in `container.ts`); fails closed with 503 |
 | Safe mappers (`toPublicUser`), no Prisma `$use`, no secrets in responses | partial | `application/mappers/public-user.mapper.ts`; **`GET /sessions` returns raw session IDs** |
-| Append-only audit (trigger), no row modification, subject map pseudonymisation, no cascade users→audit | partial | triggers in the baseline migration (now also TRUNCATE); `audit_logs.user_id` still has an FK to `users` (blocks hard delete); `pseudonymize()` is never called |
-| Session rotation after login / OAuth / sensitive changes | partial | new session on login/OAuth; `rotate()` unused; MFA changes don't rotate |
-| Idle + absolute lifetimes | partial | absolute hard-coded 30 d; remember-me collapses |
-| Revoke-all via Redis `user_session_version`; DB copy recovery-only; sorted-set index with pruning | partial | version check skipped when the key is missing; signup doesn't seed it |
-| NIST password policy, HIBP k-anonymity, local blocklist fallback, `password_upgrade_required` | partial | NFKC not applied at verify; blocklist not used as an outage fallback (hard 503) |
+| Append-only audit (trigger), no row modification, subject map pseudonymisation, no cascade users→audit | partial | UPDATE/DELETE/TRUNCATE triggers; `audit_logs.user_id` FK dropped (migration `…p1_baseline_hardening`); `pseudonymize()` wired in Phase 6 (deletion) |
+| Session rotation after login / OAuth / sensitive changes | partial | new session on login/OAuth; rotation on MFA changes and prior-session revocation delivered with the Phase 3 session store |
+| Idle + absolute lifetimes | partial | enforced; configurable per session class in Phase 3 (fixes remember-me collapse) |
+| Revoke-all via Redis `user_session_version`; DB copy recovery-only; sorted-set index with pruning | present | `version-recovering-session.store.ts` re-seeds from the DB copy only on a Redis miss; RBAC deactivation/role change bumps the Redis counter; account state cached (`account-state.service.ts`) so Postgres stays off the hot path |
+| NIST password policy, HIBP k-anonymity, local blocklist fallback, `password_upgrade_required` | present | NFKC at every verify site (`Password.fromRaw`); `domain/value-objects/password-blocklist.ts` always checked and the outage fallback (`application/shared/breach-check.ts`) |
 | OTP: 6-digit, randomInt, HMAC+kid, constant-time, supersede, attempt counter, one-time, row lock | present | `shared/crypto/otp-generator.ts`, `hmac-otp.hasher.ts`, `prisma-verification.repository.ts` |
-| Layered rate limiting, progressive backoff, generic responses, dummy hash, stricter in-memory fallback | partial | fixed window; fallback only triggers on the session breaker; in-memory map never evicts; signup leaks existence (409) |
+| Layered rate limiting, progressive backoff, generic responses, dummy hash, stricter in-memory fallback | partial | in-memory fallback bounded (sweep + fail-closed key cap); all Redis limiters behind the breaker; sliding windows in Phase 10; legacy signup 409 kept deliberately (see R5) |
 | Signed double-submit CSRF bound to the session, rotated; Origin/Referer allowlist | present | `csrf.middleware.ts` |
 | Pending email/phone change; old email notified | partial | no phone-change notification |
-| TOTP + recovery codes; step-up for activation; single pending factor; bound single-use pre-auth token | partial | pre-auth token bound to user only; old active factor not revoked on re-enrolment |
-| Google ID token (sig, iss, aud, exp, nonce); GitHub verified primary email; OAuth signup requires verified email; no link by email; no provider tokens; exact redirect; one-time state | partial | nonce conditional; GitHub PKCE missing; Google asks `offline`/`consent` unnecessarily |
-| Resend-only outbox, `SKIP LOCKED`, OTPs cleared after send | partial | not cleared on permanent failure; no lease check |
-| gRPC mTLS allowlist, rotatable secret, per-method scopes, deadlines, enriched `ValidateSessionCookie` | partial | CN only (no SAN); unlisted callers allowed everything; scopes JSON unvalidated; server not shut down; no batch cap |
+| TOTP + recovery codes; step-up for activation; single pending factor; bound single-use pre-auth token | present | pre-auth token bound to an HttpOnly browser-binding cookie + User-Agent hash (`auth.routes.ts`, `mfa.use-cases.ts`); activation atomically revokes the previous active factor |
+| Google ID token (sig, iss, aud, exp, nonce); GitHub verified primary email; OAuth signup requires verified email; no link by email; no provider tokens; exact redirect; one-time state | present | nonce mandatory; GitHub PKCE S256; no offline/consent; provider error bodies no longer logged |
+| Resend-only outbox, `SKIP LOCKED`, OTPs cleared after send | present | lease-owned writes (`lease_id`), redaction on every terminal state, HTML-escaped templates |
+| gRPC mTLS allowlist, rotatable secret, per-method scopes, deadlines, enriched `ValidateSessionCookie` | present | CN + DNS/URI SAN identities; default-deny scopes validated at startup; graceful shutdown; `BatchGetUsers` capped at 100; service actor audited |
 | Pinned deps, frozen lockfile in CI, migrations as a one-off job, trusted proxy, rotatable keys | partial | pins, one-off migrate target and trusted proxy present; CI missing (Phase 10) |
-| Log redaction of every secret field | partial | misses `signed_cookie_value`, `otpEncrypted`, `secret`, `code`, `recoveryCodes`, `preAuthToken`, `x-csrf-token`, `set-cookie`, nested keys |
+| Log redaction of every secret field | present | deep, case-insensitive key redaction on every record (`infrastructure/observability/redaction.ts`); automated log scan at the gate |
 
 ### 2.2 Phase 2: identity and credentials (§6)
 | Requirement | Status |
@@ -174,21 +174,21 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 |---|---|---|---|---|
 | R1 | Critical | `GET /api/v1/auth/sessions` returns every session's raw session ID (the bearer secret usable with `ValidateSession`/cookie forging) and full IP | §5 (no token material in responses), §7.1 | Phase 3: public handles only; masked IPs |
 | R2 | High | Cookie value encodes the Redis key; no handle/secret separation | §7.1 | Phase 3 |
-| R3 | High | gRPC callers absent from the scope map can call every method, including enumeration-prone lookups | §5, §13.2 | Phase 1: default-deny, validated scope config |
-| R4 | High | Login/step-up/change/email-change verify the raw (non-NFKC) password; compatibility-form passwords can't log in | §5, §6.1 | Phase 1 |
-| R5 | High | Signup returns 409 for existing emails (account enumeration) | §5, §6.3 | Phase 1: generic response + notification to the existing address |
+| R3 | High | gRPC callers absent from the scope map can call every method, including enumeration-prone lookups | §5, §13.2 | **Fixed in Phase 1** (default-deny, validated scope config) |
+| R4 | High | Login/step-up/change/email-change verify the raw (non-NFKC) password; compatibility-form passwords can't log in | §5, §6.1 | **Fixed in Phase 1** |
+| R5 | High | Legacy `POST /api/v1/auth/signup` returns 409 for existing emails (account enumeration) | §5, §6.3 vs D12 | Legacy contract kept (D12; deprecated, rate-limited per IP/email/IP+email). The hosted signup (Interaction API, Phase 3+) is enumeration-safe: it always proceeds to `show_verify_email` and e-mails the existing owner instead |
 | R6 | High | No migration created the base schema (`migrate deploy` on an empty DB failed) | §2 operating rules | **Fixed in Step W** (baseline migration) |
 | R7 | High | Redis `allkeys-lru` in compose could evict sessions and security counters | §5 fail-closed intent | **Fixed in Step W** (`noeviction` + AOF); production requirement in `docs/operations.md` |
-| R8 | High | `audit_logs.user_id` FK to `users` makes hard delete impossible; `pseudonymize()` never called | §5, §10.4 | Phase 1 (FK removed), Phase 6 (deletion) |
+| R8 | High | `audit_logs.user_id` FK to `users` makes hard delete impossible; `pseudonymize()` never called | §5, §10.4 | FK **removed in Phase 1**; pseudonymisation in Phase 6 (deletion) |
 | R9 | Medium | RBAC catalogue holds product permissions (`payment.*`, `financial.*`) returned by `ValidateSessionCookie` | D7 | Frozen as legacy for D12 compatibility; deprecated; never in OIDC tokens; staff admin via `is_staff_admin` |
-| R10 | Medium | Remember-me collapses to 7 d idle; absolute lifetime hard-coded | §5, §7.2 | Phase 1 (fix), Phase 3 (classes) |
-| R11 | Medium | GitHub OAuth without PKCE; Google nonce conditional | §5 | Phase 1 |
-| R12 | Medium | Outbox: encrypted OTP retained on permanent failure; no lease-ownership check; unescaped templates | §5, §12.1 | Phase 1 |
-| R13 | Medium | Non-session Redis stores bypass the breaker (500 instead of degrade); in-memory limiter unbounded | §5 | Phase 1 |
-| R14 | Medium | Logger redaction misses several secret-carrying keys | §2 operating rules | Phase 1 |
+| R10 | Medium | Remember-me collapses to 7 d idle; absolute lifetime hard-coded | §5, §7.2 | Phase 3 (session classes) |
+| R11 | Medium | GitHub OAuth without PKCE; Google nonce conditional | §5 | **Fixed in Phase 1** |
+| R12 | Medium | Outbox: encrypted OTP retained on permanent failure; no lease-ownership check; unescaped templates | §5, §12.1 | **Fixed in Phase 1** |
+| R13 | Medium | Non-session Redis stores bypass the breaker (500 instead of degrade); in-memory limiter unbounded | §5 | **Fixed in Phase 1** |
+| R14 | Medium | Logger redaction misses several secret-carrying keys | §2 operating rules | **Fixed in Phase 1** |
 | R15 | Medium | Legacy shared-domain cookie (`COOKIE_DOMAIN`) remains necessary for existing consumers | D11/§7.3 vs D12 | Keep for the legacy direct-auth API only (flagged, metered, deprecated); hosted flows use `__Host-` cookies |
-| R16 | Low | Pre-auth MFA token bound only to the user | §5 | Phase 1 |
-| R17 | Low | No notifications for password change/reset, new device, phone change | §5, §10.5 | Phase 1 / Phase 6 |
+| R16 | Low | Pre-auth MFA token bound only to the user | §5 | **Fixed in Phase 1** |
+| R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | Phase 6 (full notification set with report codes) |
 
 ---
 
@@ -199,7 +199,7 @@ The user confirmed that no production users exist. The migration history was the
 | Phase | Migration(s) | Transition window |
 |---|---|---|
 | W | `20260929000000_baseline` | none (fresh databases) |
-| 1 | drop `audit_logs.user_id` FK | none |
+| 1 | `20260929010000_p1_baseline_hardening`: drop `audit_logs.user_id` FK; `email_outbox.lease_id` | none |
 | 2 | users: `status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`; `user_recovery_emails`, `legal_documents`, `terms_acceptances` | none |
 | 3 | none (Redis-only session model) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
 | 4 | OAuth client registry, grants, refresh tokens, signing keys | none |
@@ -219,3 +219,4 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-29 | 1 | Baseline gaps closed (see §2.1). Intentional legacy contract changes: `BatchGetUsers` rejects >100 ids (`INVALID_ARGUMENT`); the legacy MFA step now requires the browser-binding cookie set by `/login`; with mTLS enabled, gRPC scopes are default-deny (configure `GRPC_METHOD_SCOPES_JSON`); all Redis keys are prefixed `aethirax:` |

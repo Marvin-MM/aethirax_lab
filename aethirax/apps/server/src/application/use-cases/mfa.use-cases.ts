@@ -37,6 +37,8 @@ import {
 import { resolveSessionVersion } from '../shared/session-version.js';
 import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js';
 import { bestEffort } from '../shared/best-effort.js';
+import { Password } from '../../domain/value-objects/password.js';
+import { sha256Hex, constantTimeEquals } from '../../shared/crypto/hash.js';
 
 // ---------------------------------------------------------------------------
 // Setup TOTP
@@ -270,10 +272,22 @@ export class VerifyMfaChallengeUseCase {
     rememberMe?: boolean;
     ipAddress: string;
     userAgent: string;
+    /** Value of the browser-binding cookie set by the password step, if any. */
+    browserBinding?: string;
   }): Promise<{ sessionId: string; sessionExpiresAt: Date; userId: string; email: string }> {
     const data = await this.preAuthTokenStore.get(params.preAuthToken);
     if (!data) {
       throw new OtpError('This login challenge has expired. Please log in again.', 'OTP_EXPIRED');
+    }
+
+    // A token bound to a browser is only usable from that browser. A
+    // mismatch means the token left the browser it was issued to: destroy it.
+    if (data.bindingHash) {
+      const presented = params.browserBinding ? sha256Hex(params.browserBinding, params.userAgent) : '';
+      if (!constantTimeEquals(presented, data.bindingHash)) {
+        await this.preAuthTokenStore.destroy(params.preAuthToken);
+        throw new OtpError('This login challenge has expired. Please log in again.', 'OTP_EXPIRED');
+      }
     }
 
     const attempts = await this.preAuthTokenStore.incrementAttempts(params.preAuthToken);
@@ -410,7 +424,7 @@ export class StepUpUseCase {
       throw new AuthError('Too many step-up attempts. Please try again later.', 'INVALID_CREDENTIALS', 401);
     }
 
-    const validPassword = await this.passwordHasher.verify(user.passwordHash, params.password);
+    const validPassword = await this.passwordHasher.verify(user.passwordHash, Password.fromRaw(params.password).rawValue);
     if (!validPassword) {
       throw new AuthError('Password is incorrect.', 'INVALID_CREDENTIALS', 401);
     }

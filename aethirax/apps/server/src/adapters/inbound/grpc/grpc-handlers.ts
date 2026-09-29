@@ -2,6 +2,7 @@
  * gRPC handler implementations — wired from container use cases.
  * This is the inbound adapter that bridges gRPC calls to application use cases.
  */
+import { AuditEventType } from '../../../shared/types/index.js';
 import type { Container } from '../../../infrastructure/container.js';
 import type { GrpcHandlers } from './grpc-server.js';
 import { AuthSessionStoreUnavailableError } from '../../../shared/errors/index.js';
@@ -37,9 +38,9 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
     async validateSessionCookie(signedCookieValue, _ipAddress, _userAgent) {
       try {
         const r = await container.validateSessionCookieUseCase.execute(signedCookieValue);
-        const account = r.valid && r.userId ? await container.rbacService.getUser(r.userId) : null;
+        const account = r.valid && r.userId ? await container.accountStateService.get(r.userId) : null;
         const accountValid = r.valid && account?.isActive === true;
-        const rbac = accountValid && r.userId ? await container.rbacService.resolveForUser(r.userId) : { roleName: 'user', permissions: [] as string[] };
+        const rbac = accountValid && account ? { roleName: account.roleName, permissions: account.permissions } : { roleName: 'user', permissions: [] as string[] };
         return {
           valid: accountValid,
           userId: r.userId ?? '',
@@ -145,7 +146,7 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
       return { users };
     },
 
-    async invalidateSession(sessionId) {
+    async invalidateSession(sessionId, callerIdentity) {
       try {
         // Route through the container's circuit-breaker-protected store so
         // a Redis outage here fails closed the same way validation does.
@@ -154,6 +155,15 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
           return { success: false, errorCode: 'SESSION_NOT_FOUND' };
         }
         await container.sessionStore.revoke(sessionId, session.userId);
+        void container.auditRepo.create({
+          id: crypto.randomUUID(),
+          userId: session.userId,
+          eventType: AuditEventType.SESSION_REVOKED,
+          ipAddress: 'grpc',
+          userAgent: 'grpc',
+          actorType: 'service',
+          ...(callerIdentity && { serviceCallerIdentity: callerIdentity }),
+        });
         return { success: true, errorCode: '' };
       } catch (err) {
         if (err instanceof AuthSessionStoreUnavailableError) {
@@ -163,13 +173,14 @@ export function createGrpcHandlers(container: Container): GrpcHandlers {
       }
     },
 
-    async invalidateAllUserSessions(userId) {
+    async invalidateAllUserSessions(userId, callerIdentity) {
       try {
         const revokedCount = await container.logoutAllUseCase.execute({
           sessionId: '',
           userId,
           ipAddress: 'grpc',
           userAgent: 'grpc',
+          serviceCaller: { identity: callerIdentity },
         });
         return { success: true, revokedCount };
       } catch {

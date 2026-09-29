@@ -21,7 +21,7 @@ import fs from 'fs';
 import { timingSafeEqual } from 'node:crypto';
 import { LEGACY_AUTH_PROTO, PROTO_ROOT } from '@aethirax/proto';
 import { logger } from '../../../infrastructure/logger.js';
-import { GRPC_SERVICE_SECRET_HEADER, GRPC_MAX_RECEIVE_MESSAGE_LENGTH } from '../../../shared/constants.js';
+import { GRPC_SERVICE_SECRET_HEADER, GRPC_MAX_RECEIVE_MESSAGE_LENGTH, GRPC_BATCH_GET_USERS_MAX } from '../../../shared/constants.js';
 import { activeVerificationKeys, type KeyLike } from '../../../shared/crypto/key-ring.js';
 
 // Fix for Bun/Webpack bundlers breaking protobufjs's dynamic fs require
@@ -109,8 +109,8 @@ export interface GrpcHandlers {
       lastLoginAt: string;
     }>;
   }>;
-  invalidateSession: (sessionId: string) => Promise<{ success: boolean; errorCode: string }>;
-  invalidateAllUserSessions: (userId: string) => Promise<{ success: boolean; revokedCount: number }>;
+  invalidateSession: (sessionId: string, callerIdentity: string | null) => Promise<{ success: boolean; errorCode: string }>;
+  invalidateAllUserSessions: (userId: string, callerIdentity: string | null) => Promise<{ success: boolean; revokedCount: number }>;
   healthCheck: () => Promise<{
     healthy: boolean;
     redisOk: boolean;
@@ -128,18 +128,13 @@ export interface GrpcServerConfig {
   tlsCaPath?: string;
   /** Cert CNs/SANs allowed to call this service at all. Empty = no mTLS-based restriction (shared secret is the only gate). */
   allowedCallerIdentities: string[];
+  /**
+   * Caller identity -> RPC method names it may call. DEFAULT-DENY: when mTLS
+   * is active, an allowlisted identity with no entry here (or without the
+   * method in its list) is refused. Configured via GRPC_METHOD_SCOPES_JSON.
+   */
   methodScopes?: Record<string, string[]>;
 }
-
-/**
- * Caller-identity -> allowed RPC method names. Restricts the
- * enumeration-prone GetUserByEmail/GetUserById/BatchGetUsers to callers
- * that explicitly need them. Only enforced when mTLS supplies a verified
- * identity — see module doc.
- */
-const METHOD_SCOPES: Record<string, string[]> = {
-  'financial-core': ['ValidateSession', 'ValidateSessionCookie', 'HealthCheck'],
-};
 
 // ---------------------------------------------------------------------------
 // Auth helpers
@@ -161,11 +156,31 @@ export function validateSecret(call: grpc.ServerUnaryCall<unknown, unknown>, con
   return activeVerificationKeys(keyLike).some((key) => constantTimeEqual(provided, key.secret));
 }
 
-/** Returns the peer certificate's CN, or null when mTLS isn't active / no cert presented. */
+interface PeerCertificateLike {
+  subject?: { CN?: string };
+  subjectaltname?: string;
+}
+
+/**
+ * Every identity asserted by the verified peer certificate: the subject CN
+ * plus DNS and URI subject-alternative names (e.g. SPIFFE IDs). Empty when
+ * mTLS isn't active or no certificate was presented.
+ */
+export function getCallerIdentities(call: grpc.ServerUnaryCall<unknown, unknown>): string[] {
+  const peerCert = (call as unknown as { getPeerCertificate?: () => PeerCertificateLike | undefined }).getPeerCertificate?.();
+  if (!peerCert) return [];
+  const identities: string[] = [];
+  if (peerCert.subject?.CN) identities.push(peerCert.subject.CN);
+  for (const entry of (peerCert.subjectaltname ?? '').split(',')) {
+    const match = /^\s*(DNS|URI):(.+?)\s*$/.exec(entry);
+    if (match?.[2]) identities.push(match[2]);
+  }
+  return identities;
+}
+
+/** First certificate identity (CN, then SANs), or null. Kept for callers that log a single identity. */
 export function getCallerIdentity(call: grpc.ServerUnaryCall<unknown, unknown>): string | null {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const peerCert = (call as any).getPeerCertificate?.();
-  return peerCert?.subject?.CN ?? null;
+  return getCallerIdentities(call)[0] ?? null;
 }
 
 function unauthorizedCallback(callback: grpc.sendUnaryData<unknown>, message = 'Invalid or missing service secret'): void {
@@ -202,18 +217,18 @@ export function authorize(
     return false;
   }
 
-  const identity = getCallerIdentity(call);
-
   if (config.allowedCallerIdentities.length > 0) {
     // mTLS is meant to be active — a missing or non-allowlisted identity
     // is rejected even with a valid shared secret.
-    if (!identity || !config.allowedCallerIdentities.includes(identity)) {
+    const identity = getCallerIdentities(call).find((id) => config.allowedCallerIdentities.includes(id));
+    if (!identity) {
       forbiddenCallback(callback, 'Caller identity is not on the allowlist');
       return false;
     }
 
-    const scopes = (config.methodScopes ?? METHOD_SCOPES)[identity];
-    if (scopes && !scopes.includes(methodName)) {
+    // Default-deny per-method scopes: no entry, or method not listed → refused.
+    const scopes = config.methodScopes?.[identity];
+    if (!scopes || !scopes.includes(methodName)) {
       forbiddenCallback(callback, `Caller identity '${identity}' is not permitted to call ${methodName}`);
       return false;
     }
@@ -339,6 +354,10 @@ export async function createGrpcServer(
     ) => {
       if (!authorize('BatchGetUsers', call as grpc.ServerUnaryCall<unknown, unknown>, callback, config)) return;
       try {
+        if (call.request.user_ids.length > GRPC_BATCH_GET_USERS_MAX) {
+          callback({ code: grpc.status.INVALID_ARGUMENT, message: `At most ${GRPC_BATCH_GET_USERS_MAX} user_ids per call` });
+          return;
+        }
         const r = await handlers.batchGetUsers(call.request.user_ids);
         if (call.cancelled) return;
         // proto-loader keepCase:true — must emit snake_case keys (like GetUserById),
@@ -372,7 +391,7 @@ export async function createGrpcServer(
     ) => {
       if (!authorize('InvalidateSession', call as grpc.ServerUnaryCall<unknown, unknown>, callback, config)) return;
       try {
-        const r = await handlers.invalidateSession(call.request.session_id);
+        const r = await handlers.invalidateSession(call.request.session_id, getCallerIdentity(call as grpc.ServerUnaryCall<unknown, unknown>));
         if (call.cancelled) return;
         callback(null, { success: r.success, error_code: r.errorCode });
       } catch (err) {
@@ -387,7 +406,7 @@ export async function createGrpcServer(
     ) => {
       if (!authorize('InvalidateAllUserSessions', call as grpc.ServerUnaryCall<unknown, unknown>, callback, config)) return;
       try {
-        const r = await handlers.invalidateAllUserSessions(call.request.user_id);
+        const r = await handlers.invalidateAllUserSessions(call.request.user_id, getCallerIdentity(call as grpc.ServerUnaryCall<unknown, unknown>));
         if (call.cancelled) return;
         callback(null, { success: r.success, revoked_count: r.revokedCount });
       } catch (err) {

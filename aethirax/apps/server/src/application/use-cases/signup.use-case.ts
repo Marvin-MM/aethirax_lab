@@ -14,6 +14,7 @@ import type { IRateLimiter } from '../../ports/outbound/index.js';
 import type { IVerificationRepository } from '../../ports/outbound/index.js';
 import type { IOtpHasher } from '../../ports/outbound/index.js';
 import { Email } from '../../domain/value-objects/email.js';
+import { contextWordsFromEmail } from '../../domain/value-objects/password-blocklist.js';
 import { Password } from '../../domain/value-objects/password.js';
 import { Session } from '../../domain/entities/session.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
@@ -108,6 +109,7 @@ export class SignupUseCase {
       auditRepo: this.auditRepo,
       password: password.rawValue,
       userId: null,
+      contextWords: [...contextWordsFromEmail(email.value), input.firstName, input.lastName],
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
     });

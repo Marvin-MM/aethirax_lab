@@ -10,7 +10,7 @@
  */
 import CircuitBreaker from 'opossum';
 import { logger } from '../logger.js';
-import { ServiceUnavailableError, AuthSessionStoreUnavailableError } from '../../shared/errors/index.js';
+import { AuthSessionStoreUnavailableError } from '../../shared/errors/index.js';
 
 export interface CircuitBreakerConfig {
   failureThreshold: number;
@@ -122,26 +122,6 @@ export function createRedisCircuitBreaker(
 
     breaker.fallback((): never => {
       throw new AuthSessionStoreUnavailableError();
-    });
-
-    return (...args: T): Promise<R> => {
-      return breaker.fire(...args);
-    };
-  };
-}
-
-/**
- * Creates the PostgreSQL circuit breaker.
- * On open: all DB operations return ServiceUnavailableError.
- */
-export function createDbCircuitBreaker(
-  config: CircuitBreakerConfig,
-): <T extends unknown[], R>(fn: (...args: T) => Promise<R>) => (...args: T) => Promise<R> {
-  return function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R>) {
-    const breaker = createCircuitBreaker('postgresql', fn, config);
-
-    breaker.fallback((): never => {
-      throw new ServiceUnavailableError('Database is temporarily unavailable. Please try again shortly.');
     });
 
     return (...args: T): Promise<R> => {

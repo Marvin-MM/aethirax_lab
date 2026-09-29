@@ -63,7 +63,18 @@ const envSchema = z.object({
   GRPC_TLS_CA_PATH: z.string().optional(),
   // Comma-separated cert CNs/SANs allowed to call this service at all.
   GRPC_ALLOWED_CALLER_IDENTITIES: z.string().default(''),
-  GRPC_METHOD_SCOPES_JSON: z.string().optional(),
+  // Caller identity -> allowed method names, e.g.
+  // {"billing.internal":["ValidateSessionCookie","HealthCheck"]}. Default-deny:
+  // with mTLS active, an allowlisted identity missing from this map can call
+  // nothing. Validated here so a malformed value refuses startup.
+  GRPC_METHOD_SCOPES_JSON: z.preprocess(
+    (v) => {
+      if (v === undefined || v === '') return undefined;
+      if (typeof v !== 'string') return v;
+      try { return JSON.parse(v); } catch { return v; }
+    },
+    z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).optional(),
+  ),
 
   // ---- Trust proxy (Priority 15) ---------------------------------------------
   // Comma-separated CIDRs (e.g. ingress/load-balancer ranges). X-Forwarded-For
@@ -210,8 +221,6 @@ const envSchema = z.object({
   CB_RESET_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 30000), z.number().positive()),
   CB_CALL_TIMEOUT_MS: z.preprocess((v) => Number(v ?? 5000), z.number().positive()),
 
-  // ---- Migrations -----------------------------------------------------------
-  RUN_MIGRATIONS_ON_START: envBool('false'),
 
   // ---- Resilience -------------------------------------------------------------
   // ALLOW_DEGRADED_MODE only affects startup tolerance: when true, the process

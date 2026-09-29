@@ -90,8 +90,9 @@ export class GoogleOAuthProvider implements IOAuthProvider {
       nonce,
       code_challenge: codeChallenge,
       code_challenge_method: 'S256',
-      access_type: 'offline',
-      prompt: 'consent',
+      // No access_type=offline / prompt=consent: provider tokens are used
+      // once during the callback and never stored, so a refresh token would
+      // only be an unnecessary liability.
     });
 
     const authUrl = `${GoogleOAuthProvider.AUTH_URL}?${params.toString()}`;
@@ -113,8 +114,8 @@ export class GoogleOAuthProvider implements IOAuthProvider {
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      throw new AuthError(`Google token exchange failed: ${body}`, 'OAUTH_PROVIDER_ERROR', 502);
+      await response.body?.cancel();
+      throw new AuthError(`Google token exchange failed (HTTP ${response.status}).`, 'OAUTH_PROVIDER_ERROR', 502);
     }
 
     const data = (await response.json()) as GoogleTokenResponse;
@@ -153,7 +154,9 @@ export class GoogleOAuthProvider implements IOAuthProvider {
       throw new AuthError(`Google ID token verification failed: ${(err as Error).message}`, 'OAUTH_PROVIDER_ERROR', 401);
     }
 
-    if (expectedNonce && payload['nonce'] !== expectedNonce) {
+    // The nonce is mandatory: authorize always stores one, so a missing
+    // expected nonce means the state record was not produced by this flow.
+    if (!expectedNonce || payload['nonce'] !== expectedNonce) {
       throw new AuthError('Google ID token nonce mismatch.', 'OAUTH_PROVIDER_ERROR', 401);
     }
 
@@ -223,8 +226,8 @@ export class GitHubOAuthProvider implements IOAuthProvider {
   constructor(private readonly config: GitHubConfig) {}
 
   async generateAuthorizationParams(): Promise<OAuthAuthorizationParams> {
-    // GitHub doesn't support PKCE natively in the same way, but we still
-    // generate a state parameter for CSRF protection and store the code verifier
+    // PKCE (S256) protects the authorization code in transit; GitHub OAuth
+    // apps verify code_verifier at the token endpoint.
     const codeVerifier = await generateCodeVerifier();
     const codeChallenge = await generateCodeChallenge(codeVerifier);
     const state = generateState();
@@ -234,13 +237,15 @@ export class GitHubOAuthProvider implements IOAuthProvider {
       redirect_uri: this.config.redirectUri,
       scope: GitHubOAuthProvider.SCOPES.join(' '),
       state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
     });
 
     const authUrl = `${GitHubOAuthProvider.AUTH_URL}?${params.toString()}`;
     return { codeVerifier, codeChallenge, state, authUrl };
   }
 
-  async exchangeCode(code: string, _codeVerifier: string): Promise<OAuthTokens> {
+  async exchangeCode(code: string, codeVerifier: string): Promise<OAuthTokens> {
     const response = await fetch(GitHubOAuthProvider.TOKEN_URL, {
       method: 'POST',
       headers: {
@@ -252,12 +257,13 @@ export class GitHubOAuthProvider implements IOAuthProvider {
         client_secret: this.config.clientSecret,
         redirect_uri: this.config.redirectUri,
         code,
+        code_verifier: codeVerifier,
       }).toString(),
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      throw new AuthError(`GitHub token exchange failed: ${body}`, 'OAUTH_PROVIDER_ERROR', 502);
+      await response.body?.cancel();
+      throw new AuthError(`GitHub token exchange failed (HTTP ${response.status}).`, 'OAUTH_PROVIDER_ERROR', 502);
     }
 
     const data = (await response.json()) as GitHubTokenResponse;

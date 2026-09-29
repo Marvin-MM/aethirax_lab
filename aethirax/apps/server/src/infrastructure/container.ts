@@ -16,8 +16,10 @@ import { PrismaMfaFactorRepository } from '../adapters/outbound/persistence/pris
 import { PrismaRecoveryCodeRepository } from '../adapters/outbound/persistence/prisma-recovery-code.repository.js';
 import { PrismaRbacRepository } from '../adapters/outbound/persistence/prisma-rbac.repository.js';
 import { RbacService } from '../application/services/rbac.service.js';
+import { AccountStateService } from '../application/services/account-state.service.js';
 import { RedisSessionStore } from '../adapters/outbound/cache/redis-session.store.js';
-import { CircuitBreakerSessionStore } from '../adapters/outbound/cache/circuit-breaker-session.store.js';
+import { CircuitBreakerSessionStore, createBreakerExec, withBreaker } from '../adapters/outbound/cache/circuit-breaker-session.store.js';
+import { VersionRecoveringSessionStore } from '../adapters/outbound/cache/version-recovering-session.store.js';
 import {
   RedisRateLimiter,
   RedisLoginAttemptTracker,
@@ -75,6 +77,7 @@ export interface Container {
   confirmPhoneVerificationUseCase: ConfirmPhoneVerificationUseCase;
   getProfileUseCase: GetProfileUseCase;
   rbacService: RbacService;
+  accountStateService: AccountStateService;
   updateProfileUseCase: UpdateProfileUseCase;
   updatePhoneUseCase: UpdatePhoneUseCase;
   requestEmailChangeUseCase: RequestEmailChangeUseCase;
@@ -119,29 +122,43 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const auditSubjectMapRepo = new PrismaAuditSubjectMapRepository(prisma);
   const mfaFactorRepo = new PrismaMfaFactorRepository(prisma);
   const recoveryCodeRepo = new PrismaRecoveryCodeRepository(prisma);
-  const rbacService = new RbacService(new PrismaRbacRepository(prisma));
 
   // --- Cache ---
-  const redisCircuitBreakerWrap = createRedisCircuitBreaker({
+  // One breaker for every Redis-backed adapter: failures anywhere trip the
+  // same circuit, and every caller fails closed (503) while it is open.
+  const redisExec = createBreakerExec(createRedisCircuitBreaker({
     failureThreshold: env.CB_FAILURE_THRESHOLD,
     resetTimeoutMs: env.CB_RESET_TIMEOUT_MS,
     callTimeoutMs: env.CB_CALL_TIMEOUT_MS,
-  });
-  const sessionStore: ISessionStore = new CircuitBreakerSessionStore(
-    new RedisSessionStore(redis),
-    redisCircuitBreakerWrap,
+  }));
+  // Redis-only session store, failing closed through the circuit breaker.
+  // The version-recovering decorator re-seeds a lost revoke-all counter from
+  // its durable DB copy (read only on a Redis miss).
+  const sessionStore: ISessionStore = new VersionRecoveringSessionStore(
+    new CircuitBreakerSessionStore(new RedisSessionStore(redis), redisExec),
+    async (userId) => (await userRepo.findById(userId))?.sessionVersion ?? null,
   );
   // Priority 8: auth endpoints (login/signup/password-reset/OTP) never fail
   // open. When Redis looks unavailable, checks route to a stricter
   // per-instance in-memory limiter instead of disabling rate limiting.
   const rateLimiter: IRateLimiter = new FailsafeRateLimiter(
-    new RedisRateLimiter(redis),
+    withBreaker(new RedisRateLimiter(redis), redisExec),
     new InMemoryRateLimiter(),
     isRedisUnavailable,
   );
-  const loginTracker = new RedisLoginAttemptTracker(redis);
-  const cacheStore = new RedisCacheStore(redis);
-  const preAuthTokenStore = new RedisPreAuthTokenStore(redis);
+  const rbacService = new RbacService(new PrismaRbacRepository(prisma), undefined, {
+    onAccountStateChanged: async (userId, { revokeSessions }) => {
+      await accountStateService.invalidate(userId);
+      if (revokeSessions) {
+        await sessionStore.incrementUserSessionVersion(userId);
+        await sessionStore.revokeAll(userId);
+      }
+    },
+  });
+  const loginTracker = withBreaker(new RedisLoginAttemptTracker(redis), redisExec);
+  const cacheStore = withBreaker(new RedisCacheStore(redis), redisExec);
+  const preAuthTokenStore = withBreaker(new RedisPreAuthTokenStore(redis), redisExec);
+  const accountStateService = new AccountStateService(cacheStore, rbacService);
 
   // --- Security ---
   const argon2Config = {
@@ -356,7 +373,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     requestPasswordResetUseCase, confirmPasswordResetUseCase, changePasswordUseCase,
     oauthAuthorizeUseCase, oauthCallbackUseCase,
     sendPhoneVerificationUseCase, confirmPhoneVerificationUseCase,
-    getProfileUseCase, updateProfileUseCase, updatePhoneUseCase, requestEmailChangeUseCase, completeEmailChangeUseCase, rbacService,
+    getProfileUseCase, updateProfileUseCase, updatePhoneUseCase, requestEmailChangeUseCase, completeEmailChangeUseCase, rbacService, accountStateService,
     validateSessionUseCase, validateSessionCookieUseCase, healthCheckUseCase, sessionStore, rateLimiter, auditRepo, auditSubjectMapRepo, emailOutboxRepo,
     setupTotpUseCase, activateTotpUseCase, disableMfaUseCase, regenerateRecoveryCodesUseCase,
     verifyMfaChallengeUseCase, stepUpUseCase,

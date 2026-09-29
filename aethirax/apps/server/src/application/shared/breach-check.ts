@@ -1,15 +1,21 @@
 /**
- * Priority 6: shared breach-check enforcement for any flow that accepts a
- * new password (signup, password change, password reset). Never silently
- * skips the check — an 'unavailable' result blocks the flow rather than
- * assuming safety, while still distinguishing "breached" from "unknown".
+ * Shared breach-check enforcement for every flow that accepts a new password
+ * (signup, password change, password reset, set-password).
  *
- * The concrete IBreachChecker is responsible for HIBP/cache/local fallback
- * behavior; this helper keeps every new-password flow fail-restricted.
+ * 1. The local blocklist (common, repetitive/sequential and context-specific
+ *    passwords) is ALWAYS checked.
+ * 2. The HaveIBeenPwned k-anonymity range check runs next.
+ * 3. If HIBP is unavailable, the local blocklist is the fallback: the flow
+ *    proceeds (NIST §5 "local blocklist fallback on outage") and a
+ *    `password_breach_check_unavailable` audit event records that the
+ *    password was only checked locally.
  */
 import type { IBreachChecker, IAuditLogRepository } from '../../ports/outbound/index.js';
 import { AuthError } from '../../shared/errors/index.js';
 import { AuditEventType } from '../../shared/types/index.js';
+import { isLocallyBlocklisted } from '../../domain/value-objects/password-blocklist.js';
+
+const BREACHED_MESSAGE = 'This password is too common or has appeared in a known data breach. Please choose a different password.';
 
 export async function assertPasswordNotBreached(params: {
   breachChecker: IBreachChecker;
@@ -18,15 +24,18 @@ export async function assertPasswordNotBreached(params: {
   userId: string | null;
   ipAddress: string;
   userAgent: string;
+  /** The user's own identifiers (e-mail local part, names) for the context-specific blocklist. */
+  contextWords?: readonly string[];
 }): Promise<void> {
-  const result = await params.breachChecker.check(params.password);
+  const normalized = params.password.normalize('NFKC');
+  if (isLocallyBlocklisted(normalized, params.contextWords ?? [])) {
+    throw new AuthError(BREACHED_MESSAGE, 'PASSWORD_BREACHED', 400);
+  }
+
+  const result = await params.breachChecker.check(normalized);
 
   if (result === 'breached') {
-    throw new AuthError(
-      'This password has appeared in a known data breach. Please choose a different password.',
-      'PASSWORD_BREACHED',
-      400,
-    );
+    throw new AuthError(BREACHED_MESSAGE, 'PASSWORD_BREACHED', 400);
   }
 
   if (result === 'unavailable') {
@@ -36,11 +45,8 @@ export async function assertPasswordNotBreached(params: {
       eventType: AuditEventType.PASSWORD_BREACH_CHECK_UNAVAILABLE,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
+      severity: 'warning',
+      metadata: { fallback: 'local_blocklist' },
     });
-    throw new AuthError(
-      'Password breach checking is temporarily unavailable. Please try again shortly.',
-      'PASSWORD_CHECK_TEMPORARILY_UNAVAILABLE',
-      503,
-    );
   }
 }

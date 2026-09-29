@@ -90,6 +90,16 @@ export class RbacService {
       emails: getSuperadminEmails(),
       userIds: getSuperadminUserIds(),
     },
+    private readonly hooks: {
+      /**
+       * Called after a user's status or role change is committed.
+       * `revokeSessions` is true for deactivation and role changes: the
+       * repository bumps the durable `users.session_version`, and the hook
+       * bumps the Redis counter (the one validation reads) and revokes
+       * sessions. The hook also invalidates cached account state.
+       */
+      onAccountStateChanged?: (userId: string, options: { revokeSessions: boolean }) => Promise<void>;
+    } = {},
   ) {}
 
   /** Idempotent: seed catalog + default roles, then promote configured superadmins. */
@@ -180,9 +190,11 @@ export class RbacService {
   getUser(userId: string): Promise<AdminUserRecord | null> { return this.repo.getUserAdmin(userId); }
   async assignUserRole(userId: string, roleId: string, audit?: CreateAuditLogInput): Promise<void> {
     await this.translateAdminInvariant(() => this.repo.assignUserRole(userId, roleId, audit));
+    await this.hooks.onAccountStateChanged?.(userId, { revokeSessions: true });
   }
   async setUserActive(userId: string, isActive: boolean, audit?: CreateAuditLogInput): Promise<void> {
     await this.translateAdminInvariant(() => this.repo.setUserActive(userId, isActive, audit));
+    await this.hooks.onAccountStateChanged?.(userId, { revokeSessions: !isActive });
   }
 
   private assertKnownPermissionKeys(keys: readonly string[]): void {

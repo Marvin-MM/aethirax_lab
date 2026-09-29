@@ -1,20 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { IBreachChecker, BreachCheckResult, ICacheStore } from '../../../ports/outbound/index.js';
 
-const LOCAL_COMPROMISED_PASSWORDS = new Set([
-  'password',
-  'password1',
-  'password123',
-  '12345678',
-  '123456789',
-  'qwerty123',
-  'letmein123',
-  'admin123',
-  'welcome123',
-  'iloveyou',
-  'aethirax',
-]);
-
 export class HibpBreachChecker implements IBreachChecker {
   constructor(
     private readonly cacheStore: ICacheStore,
@@ -26,9 +12,6 @@ export class HibpBreachChecker implements IBreachChecker {
 
   async check(password: string): Promise<BreachCheckResult> {
     const normalized = password.normalize('NFKC');
-    if (LOCAL_COMPROMISED_PASSWORDS.has(normalized.toLowerCase())) {
-      return 'breached';
-    }
 
     const sha1 = createHash('sha1').update(normalized).digest('hex').toUpperCase();
     const prefix = sha1.slice(0, 5);

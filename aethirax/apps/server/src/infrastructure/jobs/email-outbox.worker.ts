@@ -67,28 +67,33 @@ export class EmailOutboxWorker {
       logger.debug({ count: batch.length }, '[EmailOutboxWorker] Claimed batch');
 
       for (const row of batch) {
+        // claimBatch always stamps a lease; a row without one is not ours.
+        const leaseId = row.leaseId;
+        if (!leaseId) continue;
         try {
           const payload = await decryptSensitiveOutboxPayload(row.payload, this.outboxPayloadEncryptionKey);
           const rendered = renderOutboxEmail(this.brandName, row.template, payload);
           const delivery = await this.resendClient.send({ to: row.toAddress, idempotencyKey: row.idempotencyKey ?? row.id, ...rendered });
 
-          await this.outboxRepo.markSent(row.id, redactSensitivePayloadFields(row.payload), delivery.id);
+          const owned = await this.outboxRepo.markSent(row.id, leaseId, redactSensitivePayloadFields(row.payload), delivery.id);
+          if (!owned) logger.warn({ id: row.id }, '[EmailOutboxWorker] Lease lost before marking sent (delivery was idempotent)');
         } catch (err) {
           const attempts = row.attempts + 1;
           const message = err instanceof Error ? err.message : String(err);
 
           if (err instanceof OutboxPayloadExpiredError) {
-            await this.outboxRepo.markFailedExpired(row.id, message, redactSensitivePayloadFields(row.payload));
+            await this.outboxRepo.markFailedExpired(row.id, leaseId, message, redactSensitivePayloadFields(row.payload));
             logger.warn({ id: row.id, err: message }, '[EmailOutboxWorker] Sensitive payload expired before send; marked failed and redacted');
             continue;
           }
 
           if ((err instanceof ResendApiError && !err.retryable) || attempts >= MAX_ATTEMPTS) {
-            await this.outboxRepo.markFailedOrRetry(row.id, message, null);
+            // Terminal: redact in the same write so no sensitive material stays at rest.
+            await this.outboxRepo.markFailedOrRetry(row.id, leaseId, message, null, redactSensitivePayloadFields(row.payload));
             logger.error({ id: row.id, attempts, err: message }, '[EmailOutboxWorker] Permanently failed');
           } else {
             const backoffMs = Math.min(BACKOFF_BASE_MS * 2 ** (attempts - 1), 30 * 60 * 1000);
-            await this.outboxRepo.markFailedOrRetry(row.id, message, new Date(Date.now() + backoffMs));
+            await this.outboxRepo.markFailedOrRetry(row.id, leaseId, message, new Date(Date.now() + backoffMs));
             logger.warn({ id: row.id, attempts, backoffMs, err: message }, '[EmailOutboxWorker] Retrying after backoff');
           }
         }

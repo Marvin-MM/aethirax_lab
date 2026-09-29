@@ -246,6 +246,47 @@ describe('VerifyMfaChallengeUseCase (Priority 11)', () => {
   });
 });
 
+describe('VerifyMfaChallengeUseCase browser binding (Phase 1)', () => {
+  async function setup(bindingHash?: string) {
+    const user = { ...makeTestUser({ id: 'u1', email: 'mfa@example.com' }), mfaEnabled: true } as User;
+    const { userRepo } = buildUserStore(user);
+    const { encrypt } = await import('../../../src/shared/crypto/encryption.js');
+    const secret = 'MOCKSECRETMOCKSECRET';
+    const mfaFactorRepo = createMockMfaFactorRepo();
+    await mfaFactorRepo.create({ id: 'f1', userId: 'u1', type: 'totp', secretEncrypted: await encrypt(secret, ENCRYPTION_KEY), expiresAt: new Date(Date.now() + 600000) });
+    await mfaFactorRepo.activate('f1');
+    const preAuthTokenStore = createMockPreAuthTokenStore();
+    const token = await preAuthTokenStore.create({ userId: 'u1', email: 'mfa@example.com', requestId: 'r1', ...(bindingHash && { bindingHash }) }, 300);
+    const useCase = new VerifyMfaChallengeUseCase(
+      userRepo, mfaFactorRepo, createMockRecoveryCodeRepo(), createMockTotpService(),
+      createMockOtpHasher(), preAuthTokenStore, createMockCacheStore(), createMockSessionStore(),
+      createMockAuditRepo(), ENCRYPTION_KEY,
+      { sessionTtlDays: 7, rememberMeTtlDays: 30 },
+    );
+    return { useCase, token, code: mockTotpCodeFor(secret), preAuthTokenStore };
+  }
+
+  test('a bound token succeeds only with the same binding secret and User-Agent', async () => {
+    const { sha256Hex } = await import('../../../src/shared/crypto/hash.js');
+    const { useCase, token, code } = await setup(sha256Hex('binding-secret', 'ua'));
+    const result = await useCase.execute({ preAuthToken: token, code, ipAddress: '127.0.0.1', userAgent: 'ua', browserBinding: 'binding-secret' });
+    expect(result.userId).toBe('u1');
+  });
+
+  test('a bound token presented without its binding (stolen token) is rejected and destroyed', async () => {
+    const { sha256Hex } = await import('../../../src/shared/crypto/hash.js');
+    const { useCase, token, code, preAuthTokenStore } = await setup(sha256Hex('binding-secret', 'ua'));
+    await expect(useCase.execute({ preAuthToken: token, code, ipAddress: '127.0.0.1', userAgent: 'ua' })).rejects.toThrow();
+    expect(await preAuthTokenStore.get(token)).toBeNull();
+  });
+
+  test('a bound token from a different User-Agent is rejected', async () => {
+    const { sha256Hex } = await import('../../../src/shared/crypto/hash.js');
+    const { useCase, token, code } = await setup(sha256Hex('binding-secret', 'ua'));
+    await expect(useCase.execute({ preAuthToken: token, code, ipAddress: '127.0.0.1', userAgent: 'other-ua', browserBinding: 'binding-secret' })).rejects.toThrow();
+  });
+});
+
 describe('requireStepUp (Priority 11)', () => {
   const baseAuth = { userId: 'u1', email: 'a@example.com', sessionId: 's1', emailVerified: true, aal: 1 as const };
 

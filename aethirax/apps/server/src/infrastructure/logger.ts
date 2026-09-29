@@ -1,41 +1,29 @@
 /**
  * Pino structured logger with:
- * - Sensitive field redaction (password, token, otp, session_id, authorization)
- * - pino-pretty in development, JSON in production
- * - Correct log levels per environment
+ * - Deep, case-insensitive redaction of every secret-bearing field name
+ *   (observability/redaction.ts) applied to each log record, plus fixed
+ *   header paths via pino's own `redact`
+ * - pino-pretty in development, JSON otherwise
+ * - Optional capture to a file (LOG_CAPTURE_FILE) used by the test-run
+ *   secret scan (scripts/scan-logs.ts)
  */
 import pino from 'pino';
 import { isDevelopment } from './config/env.js';
+import { redactDeep, REDACTED } from './observability/redaction.js';
 
-// Fields that must never appear in logs
+// Header paths (hyphenated names need bracket notation for fast-redact).
 const REDACTED_PATHS = [
-  'password',
-  'password_hash',
-  'passwordHash',
-  'current_password',
-  'new_password',
-  'token',
-  'access_token',
-  'refresh_token',
-  'otp',
-  'otp_hash',
-  'otpHash',
-  'session_id',
-  'sessionId',
-  'cookie',
-  'authorization',
-  'Authorization',
-  'x-service-secret',
-  'serviceSecret',
-  '*.password',
-  '*.token',
-  '*.otp',
-  '*.session_id',
   'req.headers.cookie',
   'req.headers.authorization',
+  'req.headers["x-service-secret"]',
+  'req.headers["x-csrf-token"]',
+  'req.headers["x-internal-secret"]',
+  'res.headers["set-cookie"]',
 ];
 
-const transport = isDevelopment
+const captureFile = process.env['LOG_CAPTURE_FILE'];
+
+const transport = isDevelopment && !captureFile
   ? {
       target: 'pino-pretty',
       options: {
@@ -51,7 +39,10 @@ export const logger = pino(
     level: isDevelopment ? 'debug' : 'info',
     redact: {
       paths: REDACTED_PATHS,
-      censor: '[REDACTED]',
+      censor: REDACTED,
+    },
+    formatters: {
+      log: (record) => redactDeep(record) as Record<string, unknown>,
     },
     serializers: {
       err: pino.stdSerializers.err,
@@ -62,7 +53,9 @@ export const logger = pino(
       version: '1.0.0',
     },
   },
-  transport ? pino.transport(transport) : undefined,
+  captureFile
+    ? pino.destination({ dest: captureFile, append: true, sync: true })
+    : transport ? pino.transport(transport) : undefined,
 );
 
 export type Logger = typeof logger;

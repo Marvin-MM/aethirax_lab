@@ -19,6 +19,7 @@ import type {
 import { assertPasswordNotBreached } from '../shared/breach-check.js';
 import { bestEffort } from '../shared/best-effort.js';
 import { Email } from '../../domain/value-objects/email.js';
+import { contextWordsFromEmail } from '../../domain/value-objects/password-blocklist.js';
 import { Password } from '../../domain/value-objects/password.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { AuditEventType } from '../../shared/types/index.js';
@@ -160,6 +161,9 @@ export class ConfirmPasswordResetUseCase {
       auditRepo: this.auditRepo,
       password: newPassword.rawValue,
       userId: user?.id ?? null,
+      // Derived from the SUBMITTED e-mail, never the account record, so the
+      // result cannot reveal whether the account exists.
+      contextWords: contextWordsFromEmail(email.value),
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
@@ -254,7 +258,7 @@ export class ChangePasswordUseCase {
       );
     }
 
-    const valid = await this.passwordHasher.verify(user.passwordHash, params.currentPassword);
+    const valid = await this.passwordHasher.verify(user.passwordHash, Password.fromRaw(params.currentPassword).rawValue);
     if (!valid) {
       throw new AuthError('Current password is incorrect.', 'INVALID_CREDENTIALS', 401);
     }
@@ -268,6 +272,7 @@ export class ChangePasswordUseCase {
       auditRepo: this.auditRepo,
       password: newPassword.rawValue,
       userId: user.id,
+      contextWords: [...contextWordsFromEmail(user.email), user.firstName, user.lastName],
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
@@ -336,6 +341,7 @@ export class ChangePasswordUseCase {
       auditRepo: this.auditRepo,
       password: password.rawValue,
       userId: user.id,
+      contextWords: [...contextWordsFromEmail(user.email), user.firstName, user.lastName],
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });

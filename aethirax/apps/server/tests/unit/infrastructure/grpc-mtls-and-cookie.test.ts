@@ -27,6 +27,7 @@ const COOKIE_SECRET = 'test-cookie-secret-minimum-32-characters-long';
 function fakeCall(opts: {
   secret?: string;
   cn?: string | null;
+  san?: string;
   cancelled?: boolean;
 }): grpc.ServerUnaryCall<unknown, unknown> {
   const metadata = new grpc.Metadata();
@@ -36,9 +37,11 @@ function fakeCall(opts: {
     metadata,
     cancelled: opts.cancelled ?? false,
     getPeerCertificate: () =>
-      opts.cn ? { subject: { CN: opts.cn } } : undefined,
+      opts.cn || opts.san ? { subject: opts.cn ? { CN: opts.cn } : {}, ...(opts.san && { subjectaltname: opts.san }) } : undefined,
   } as unknown as grpc.ServerUnaryCall<unknown, unknown>;
 }
+
+const PRODUCT_SCOPES = { 'product-service': ['ValidateSession', 'ValidateSessionCookie', 'HealthCheck'] };
 
 function baseConfig(overrides: Partial<GrpcServerConfig> = {}): GrpcServerConfig {
   return {
@@ -134,7 +137,7 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
   test('authorize allows an allowlisted identity calling a method within its scope', () => {
     const callback = captureCallback();
     const call = fakeCall({ secret: 'current-secret', cn: 'product-service' });
-    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'], methodScopes: PRODUCT_SCOPES });
 
     const ok = authorize('ValidateSessionCookie', call, callback, config);
 
@@ -145,15 +148,31 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
   test('authorize rejects an allowlisted identity calling a method outside its scope', () => {
     const callback = captureCallback();
     const call = fakeCall({ secret: 'current-secret', cn: 'product-service' });
-    const config = baseConfig({
-      allowedCallerIdentities: ['product-service'],
-      methodScopes: { 'product-service': ['ValidateSession', 'ValidateSessionCookie', 'HealthCheck'] },
-    });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'], methodScopes: PRODUCT_SCOPES });
 
     const ok = authorize('GetUserByEmail', call, callback, config);
 
     expect(ok).toBe(false);
     expect(firstCallError(callback)).toMatchObject({ code: grpc.status.PERMISSION_DENIED });
+  });
+
+  test('authorize is default-deny for an allowlisted identity with no scope entry', () => {
+    const callback = captureCallback();
+    const call = fakeCall({ secret: 'current-secret', cn: 'product-service' });
+    const config = baseConfig({ allowedCallerIdentities: ['product-service'] });
+
+    expect(authorize('HealthCheck', call, callback, config)).toBe(false);
+    expect(firstCallError(callback)).toMatchObject({ code: grpc.status.PERMISSION_DENIED });
+  });
+
+  test('authorize matches an allowlisted identity carried in a URI SAN (e.g. SPIFFE)', () => {
+    const callback = captureCallback();
+    const spiffe = 'spiffe://aethirax.internal/ns/prod/sa/billing';
+    const call = fakeCall({ secret: 'current-secret', cn: 'unrelated-cn', san: `DNS:billing.internal, URI:${spiffe}` });
+    const config = baseConfig({ allowedCallerIdentities: [spiffe], methodScopes: { [spiffe]: ['ValidateSessionCookie'] } });
+
+    expect(authorize('ValidateSessionCookie', call, callback, config)).toBe(true);
+    expect(callback.calls).toHaveLength(0);
   });
 
   test('authorize rejects an invalid shared secret before even checking identity', () => {
@@ -192,13 +211,12 @@ describe('gRPC mTLS allowlist + scope enforcement (Priority 14)', () => {
 describe('gRPC ValidateSessionCookie handler (Priority 14)', () => {
   function buildContainerStub(sessionStore: ReturnType<typeof createMockSessionStore>): Container {
     const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionStore, COOKIE_SECRET, 3600);
-    // The cookie handler resolves the caller's auth-level role/permissions via
-    // rbacService — stub it to the default `user` role for these session tests.
-    const rbacService = {
-      resolveForUser: async () => ({ roleName: 'user', permissions: [] as string[] }),
-      getUser: async () => ({ isActive: true }),
+    // The cookie handler resolves active status + legacy role/permissions via
+    // the cached account state — stub it to an active default `user`.
+    const accountStateService = {
+      get: async () => ({ isActive: true, roleName: 'user', permissions: [] as string[] }),
     };
-    return { validateSessionCookieUseCase, rbacService } as unknown as Container;
+    return { validateSessionCookieUseCase, accountStateService } as unknown as Container;
   }
 
   test('returns enriched claims (aal, mfaSatisfied, authTime, lastStepUpAt) for a valid AAL2 session', async () => {

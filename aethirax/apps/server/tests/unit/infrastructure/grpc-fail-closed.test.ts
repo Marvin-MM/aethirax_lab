@@ -54,7 +54,7 @@ describe('gRPC handlers (Priority 1: fail closed)', () => {
     const container = buildContainerStub(sessionStore);
     const handlers = createGrpcHandlers(container);
 
-    const result = await handlers.invalidateSession('some-id');
+    const result = await handlers.invalidateSession('some-id', null);
 
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe('SESSION_STORE_UNAVAILABLE');

@@ -102,7 +102,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
         env.COOKIE_DOMAIN,
         env.COOKIE_SAMESITE,
         undefined,
-        async (userId) => (await container.rbacService.getUser(userId))?.isActive === true,
+        async (userId) => (await container.accountStateService.get(userId))?.isActive === true,
       ),
     )
     // --- CSRF derive (reads `auth` from the session plugin above —

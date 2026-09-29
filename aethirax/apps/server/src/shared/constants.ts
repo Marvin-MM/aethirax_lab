@@ -91,3 +91,5 @@ export const OTP_CLEANUP_OLDER_THAN_HOURS = 24;
 // ---------------------------------------------------------------------------
 export const GRPC_SERVICE_SECRET_HEADER = 'x-service-secret';
 export const GRPC_MAX_RECEIVE_MESSAGE_LENGTH = 4 * 1024 * 1024; // 4 MB
+/** Upper bound on ids per BatchGetUsers call (DoS guard). */
+export const GRPC_BATCH_GET_USERS_MAX = 100;

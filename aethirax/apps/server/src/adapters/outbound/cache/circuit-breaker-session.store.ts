@@ -15,16 +15,37 @@ import type { Session, SessionData } from '../../../domain/entities/session.js';
 
 type RedisWrap = <T extends unknown[], R>(fn: (...args: T) => Promise<R>) => (...args: T) => Promise<R>;
 
-export class CircuitBreakerSessionStore implements ISessionStore {
-  private readonly exec: <R>(op: () => Promise<R>) => Promise<R>;
+/** Runs an operation through a circuit breaker. */
+export type BreakerExec = <R>(op: () => Promise<R>) => Promise<R>;
 
+/**
+ * Builds ONE executor over a single breaker. Every Redis-backed adapter is
+ * routed through the same executor so failures accumulate on one circuit.
+ */
+export function createBreakerExec(wrap: RedisWrap): BreakerExec {
+  return wrap((op: () => Promise<unknown>) => op()) as BreakerExec;
+}
+
+/**
+ * Routes every method of `target` through the breaker executor. While the
+ * breaker is open, calls fail closed with AuthSessionStoreUnavailableError
+ * (HTTP 503) instead of surfacing raw Redis errors as 500s.
+ */
+export function withBreaker<T extends object>(target: T, exec: BreakerExec): T {
+  return new Proxy(target, {
+    get(obj, prop, receiver) {
+      const value = Reflect.get(obj, prop, receiver) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => exec(() => (value as (...a: unknown[]) => Promise<unknown>).apply(obj, args));
+    },
+  });
+}
+
+export class CircuitBreakerSessionStore implements ISessionStore {
   constructor(
     private readonly inner: ISessionStore,
-    wrap: RedisWrap,
-  ) {
-    const wrapped = wrap((op: () => Promise<unknown>) => op());
-    this.exec = wrapped as <R>(op: () => Promise<R>) => Promise<R>;
-  }
+    private readonly exec: BreakerExec,
+  ) {}
 
   create(session: Session, ttlSeconds: number): Promise<void> {
     return this.exec(() => this.inner.create(session, ttlSeconds));
