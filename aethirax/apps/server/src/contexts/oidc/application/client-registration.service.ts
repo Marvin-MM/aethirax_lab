@@ -16,6 +16,7 @@ import type { IClientRepository } from '../ports/oidc.ports.js';
 import { hashClientSecret } from './client-authenticator.js';
 import type { KeyLike } from '../../../shared/crypto/key-ring.js';
 import { ValidationError } from '../../../shared/errors/index.js';
+import { validateOutboundUrl } from '../../events/domain/ip-ranges.js';
 
 const DAY = 24 * 60 * 60;
 const LIFETIME_DEFAULTS: Record<OAuthClientType, { idle: number; absolute: number }> = {
@@ -48,6 +49,7 @@ export class ClientRegistrationService {
   constructor(
     private readonly clients: IClientRepository,
     private readonly secretKey: KeyLike,
+    private readonly options: { allowPrivateOutboundTargets: boolean } = { allowPrivateOutboundTargets: false },
   ) {}
 
   async register(input: RegisterClientInput): Promise<{ client: OAuthClient; clientSecret: string | null }> {
@@ -63,8 +65,10 @@ export class ClientRegistrationService {
     const scopes = input.allowedScopes ?? ['openid', 'profile', 'email', 'offline_access'];
     const unknownScopes = scopes.filter((s) => !SUPPORTED_SCOPES.includes(s));
     if (unknownScopes.length) errors.push(`unsupported scopes: ${unknownScopes.join(' ')}`);
-    if (input.backchannelLogoutUri && !input.backchannelLogoutUri.startsWith('https://') && !input.allowInsecureLocalhost) {
-      errors.push('backchannel_logout_uri must use https');
+    if (input.backchannelLogoutUri) {
+      // §12.4: validated at registration, re-resolved at send time.
+      const problem = validateOutboundUrl(input.backchannelLogoutUri, { allowPrivate: this.options.allowPrivateOutboundTargets || input.allowInsecureLocalhost === true });
+      if (problem) errors.push(`backchannel_logout_uri ${problem}`);
     }
     const accessTtl = input.accessTokenTtlSeconds ?? 900;
     if (accessTtl < 300) errors.push('access token TTL must be at least 5 minutes');

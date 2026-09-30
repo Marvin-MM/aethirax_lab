@@ -3,10 +3,10 @@
  * (webhooks, OIDC back-channel logout). E-mail keeps its dedicated
  * repository (same table, kind = 'email').
  */
-export type OutboxEventKind = 'webhook' | 'backchannel_logout';
+export type OutboxEventKind = 'email' | 'webhook' | 'backchannel_logout';
 
 export interface EnqueueOutboxEvent {
-  kind: OutboxEventKind;
+  kind: Exclude<OutboxEventKind, 'email'>;
   /** Stable domain-event id (webhook envelopes; consumers dedupe on it). */
   eventId?: string;
   payload: Record<string, unknown>;

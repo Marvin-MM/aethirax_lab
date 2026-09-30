@@ -273,6 +273,13 @@ const envSchema = z.object({
   // §11.1: Account API, per user and per client, per minute.
   RATE_LIMIT_ACCOUNT_API_USER_MAX: z.coerce.number().int().positive().default(60),
   RATE_LIMIT_ACCOUNT_API_CLIENT_MAX: z.coerce.number().int().positive().default(600),
+  // §12: outbound webhooks and back-channel logout.
+  // Development only: allows http:// and private/loopback targets. Refused in production.
+  WEBHOOK_ALLOW_PRIVATE_TARGETS: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+  // Encrypts webhook signing secrets at rest (64 hex); falls back to ENCRYPTION_KEY. _RING enables rotation.
+  WEBHOOK_SECRET_ENCRYPTION_KEY: optStr(z.string().regex(/^[0-9a-fA-F]{64}$/, 'WEBHOOK_SECRET_ENCRYPTION_KEY must be 64 hex characters')),
+  WEBHOOK_SECRET_KEY_RING: z.string().optional(),
   RATE_LIMIT_PASSWORD_RESET_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
@@ -317,6 +324,9 @@ const envSchema = z.object({
 const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
   if (env.NODE_ENV === 'production' && !env.PUBLIC_ORIGIN.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['PUBLIC_ORIGIN'], message: 'PUBLIC_ORIGIN must be https:// in production' });
+  }
+  if (env.NODE_ENV === 'production' && env.WEBHOOK_ALLOW_PRIVATE_TARGETS) {
+    ctx.addIssue({ code: 'custom', path: ['WEBHOOK_ALLOW_PRIVATE_TARGETS'], message: 'WEBHOOK_ALLOW_PRIVATE_TARGETS must not be enabled in production' });
   }
   for (const cls of ['STANDARD', 'REMEMBERED', 'ADMIN'] as const) {
     if (env[`SESSION_${cls}_ABSOLUTE_SECONDS`] < env[`SESSION_${cls}_IDLE_SECONDS`]) {

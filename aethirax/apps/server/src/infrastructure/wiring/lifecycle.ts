@@ -29,7 +29,7 @@ import type { IRecoveryEmailRepository } from '../../contexts/identity/ports/rec
 import type { IRecoveryRequestRepository } from '../../contexts/recovery/ports/recovery.ports.js';
 import type { SecurityCodeService } from '../../contexts/recovery/application/security-code.service.js';
 import { hasSecondFactor } from '../../contexts/oidc/domain/interaction.js';
-import { AuditProductEventPublisher } from '../../contexts/events/adapters/audit-product-event-publisher.js';
+import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
 import {
   PrismaEmailChangeHistoryRepository,
   PrismaSecurityReportRepository,
@@ -80,9 +80,9 @@ export function wireLifecycle(params: {
   rateLimiter: IRateLimiter;
   cache: ICacheStore;
   grants: IUserGrantRevoker;
+  events: IProductEventPublisher;
 }): LifecycleServices {
-  const { env, prisma, users, audit, notifier, sessions } = params;
-  const events = new AuditProductEventPublisher(audit);
+  const { env, prisma, users, audit, notifier, sessions, events } = params;
 
   const emailCodes = new EmailCodeService({
     verifications: params.verifications,

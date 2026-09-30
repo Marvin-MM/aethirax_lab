@@ -34,6 +34,7 @@ import { LogoutService } from '../../contexts/oidc/application/logout.service.js
 import { ClientRegistrationService } from '../../contexts/oidc/application/client-registration.service.js';
 import { logger } from '../logger.js';
 import { AuditEventType } from '../../shared/types/index.js';
+import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
 
 export interface OidcServices {
   issuer: string;
@@ -74,6 +75,8 @@ export function wireOidc(params: {
   interactions: InteractionService;
   signIn: SignInFlow;
   outboxPayloadKey: KeyLike;
+  events: IProductEventPublisher;
+  allowPrivateOutboundTargets: boolean;
 }): OidcServices {
   const { env, prisma, redis, redisExec, users, audit, notifier, sessions, interactions, signIn } = params;
   const issuer = env.PUBLIC_ORIGIN;
@@ -100,7 +103,7 @@ export function wireOidc(params: {
   );
   const clientSecretKey = resolveKeyRing({ ringJson: env.CLIENT_SECRET_HMAC_KEY_RING, currentSecret: env.CLIENT_SECRET_HMAC_KEY });
   const authenticator = new ClientAuthenticator(clients, clientSecretKey);
-  const revocation = new GrantRevocationService(grants, clients, signingKeys, new PrismaOutboxEventRepository(prisma), audit, params.outboxPayloadKey, issuer);
+  const revocation = new GrantRevocationService(grants, clients, signingKeys, new PrismaOutboxEventRepository(prisma), audit, params.outboxPayloadKey, issuer, params.events);
   const tokenIssuer = new TokenIssuer(signingKeys, registry, issuer, env.ID_TOKEN_TTL, accountApiResource);
 
   const authorization = new AuthorizationService({
@@ -136,6 +139,12 @@ export function wireOidc(params: {
   // (RP-initiated logout chooses its own scope, see LogoutService).
   sessions.setHooks({
     onSessionsRevoked: async (userId, handles, reason) => {
+      // §12.2 `session.revoked` for every ended session (the audience is
+      // every client with a grant for the user).
+      for (const handle of handles) {
+        await params.events.publish({ type: 'session.revoked', userId, occurredAt: new Date(), data: { sid: handle, reason } })
+          .catch((err: unknown) => logger.error({ err }, '[Events] session.revoked publish failed'));
+      }
       if (reason === 'rp_logout') return;
       try {
         await revocation.revokeForSessions(handles, grantReasonFor(reason));
@@ -156,7 +165,7 @@ export function wireOidc(params: {
     },
   });
 
-  const registration = new ClientRegistrationService(clients, clientSecretKey);
+  const registration = new ClientRegistrationService(clients, clientSecretKey, { allowPrivateOutboundTargets: params.allowPrivateOutboundTargets });
 
   return { issuer, clients, grants, signingKeys, authenticator, revocation, authorization, tokens, queries, logout, registration, clientSecretKey };
 }

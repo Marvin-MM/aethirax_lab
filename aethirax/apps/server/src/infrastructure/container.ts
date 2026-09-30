@@ -78,6 +78,7 @@ import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
 import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
+import { wireEvents, type EventServices } from './wiring/events.js';
 import { AccountApiService } from '../contexts/account/application/account-api.service.js';
 import { PrismaAccountActivityRepository } from '../contexts/account/adapters/persistence/prisma-account-activity.repository.js';
 import { SecurityCodeService } from '../contexts/recovery/application/security-code.service.js';
@@ -143,6 +144,8 @@ export interface Container {
   lifecycle: LifecycleServices;
   // Phase 7: Account API
   accountApiService: AccountApiService;
+  // Phase 8: events
+  events: EventServices;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -294,6 +297,8 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const securityNotifier = new OutboxSecurityNotifier(emailOutboxRepo, { reportCodes: securityCodes, payloadKey: outboxPayloadKeyRing });
   // §10.1: e-mail, recovery-email and second-factor changes freeze during a Path B recovery.
   const recoveryRequestRepo = new PrismaRecoveryRequestRepository(prisma);
+  // Phase 8: product events → webhook fan-out; delivery worker (started in main.ts).
+  const events = wireEvents({ env, prisma, audit: auditRepo, outboxPayloadKey: outboxPayloadKeyRing });
   const sensitiveChangeGuard = new RecoveryAwareChangeGuard(recoveryRequestRepo, auditRepo);
 
   const smsSender = overrides.smsSender ?? new AfricasTalkingSmsSender({
@@ -408,7 +413,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const getProfileUseCase = new GetProfileUseCase(userRepo, oauthAccountRepo, rbacService);
-  const updateProfileUseCase = new UpdateProfileUseCase(userRepo, auditRepo, rbacService);
+  const updateProfileUseCase = new UpdateProfileUseCase(userRepo, auditRepo, rbacService, events.publisher);
   const updatePhoneUseCase = new UpdatePhoneUseCase(userRepo, auditRepo);
   const requestEmailChangeUseCase = new RequestEmailChangeUseCase(
     userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher, securityNotifier, sensitiveChangeGuard,
@@ -505,6 +510,8 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     interactions: interactionService,
     signIn: signInFlow,
     outboxPayloadKey: outboxPayloadKeyRing,
+    events: events.publisher,
+    allowPrivateOutboundTargets: env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
   });
 
   // --- Phase 6: account lifecycle ---
@@ -532,6 +539,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     rateLimiter,
     cache: cacheStore,
     grants: oidc.revocation,
+    events: events.publisher,
   });
   onEmailChanged = (user, oldEmail, newEmail, meta) => lifecycle.reports.recordEmailChange(user, oldEmail, newEmail, meta);
 
@@ -587,5 +595,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     oidc,
     lifecycle,
     accountApiService,
+    events,
   };
 }

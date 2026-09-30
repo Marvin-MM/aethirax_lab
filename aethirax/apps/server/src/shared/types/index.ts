@@ -127,6 +127,9 @@ export const AuditEventType = {
   ACCOUNT_RESTORED: 'account_restored',
   ACCOUNT_HARD_DELETED: 'account_hard_deleted',
   PRODUCT_EVENT_EMITTED: 'product_event_emitted',
+  // --- Phase 8: events ---
+  EVENT_DELIVERY_DEAD_LETTERED: 'event_delivery_dead_lettered',
+  WEBHOOK_SUBSCRIPTION_CHANGED: 'webhook_subscription_changed',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

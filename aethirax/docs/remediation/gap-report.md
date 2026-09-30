@@ -207,15 +207,27 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | OpenAPI documentation | missing | Phase 11 (`docs/openapi/`) |
 | §11.5 tests (audience, scope, BOLA for every `{handle}`/`{client_id}`, `is_current`, back-channel on revoke, step-up challenge, no secrets) | present | `tests/integration/phase7-account-api.test.ts` |
 
-### 2.8 Phases 8–11
+### 2.8 Phase 8: events, webhooks and back-channel delivery (§12)
+| Requirement | Status | Where |
+|---|---|---|
+| General event outbox (`email`, `webhook`, `backchannel_logout`) keeping SKIP LOCKED claims, leases, backoff, idempotency keys, redaction | present | `outbox_events` (Phase 4 rename), `contexts/events/adapters/persistence/prisma-webhook.repositories.ts` (`PrismaDeliveryOutbox`) |
+| `webhook_subscriptions` (HTTPS URL, event types, status, ≤ 2 encrypted signing secrets with kid) and `webhook_deliveries` (per attempt, no bodies) | present | migration `20260930040000_p8_webhooks` |
+| Event types `user.updated`, `user.email_changed`, `user.deletion_scheduled`, `user.deleted`, `user.security_lockdown`, `session.revoked`, `grant.revoked`; minimal envelope; audience = clients with a grant for the user | present | `contexts/events/domain/webhook.ts`, `application/outbox-product-event-publisher.ts` |
+| Signature `t=…,kid=…,v1=HMAC(t.body)`, 5-minute tolerance; at-least-once, dedupe on `event_id`, unordered, 24 h retries then dead-letter (audited) | present | `domain/webhook.ts`, `application/delivery-worker.ts`, `docs/webhooks.md` |
+| Back-channel logout POST (form-encoded `logout_token`), outcomes recorded, token redacted after delivery, never blocks revocation | present | `DeliveryWorker` |
+| SSRF: HTTPS, registration-time validation, send-time DNS resolution with every address vetted and the connection pinned (no rebinding), no redirects, short timeouts, bodies discarded; dev flag refused in production | present | `domain/ip-ranges.ts`, `adapters/http/safe-http-client.ts`, `WEBHOOK_ALLOW_PRIVATE_TARGETS` |
+| Subscriptions managed through the Admin API | partial | `WebhookSubscriptionService` (create / rotate / disable); Admin API routes in Phase 10 |
+| Events written in the same database transaction as the change | partial | Events are enqueued immediately after the change, in the same request; a crash between the two can drop an event (see R20) |
+| §12.5 tests (signature round trip, retries and dead-letter, racing workers, SSRF, stable `event_id`) | present | `tests/unit/contexts/events-domain.test.ts`, `tests/integration/phase8-events.test.ts` |
+
+### 2.9 Phases 9–11
 | Area | Status |
 |---|---|
-| Signed webhooks, back-channel logout delivery, SSRF guard (§12) | partial (outbox generalised in Phase 4; back-channel tokens enqueued; delivery worker missing) |
 | gRPC `aethirax.identity.v1` (`UserDirectory`, `TokenService`) (§13) | missing |
 | Turnstile, sliding-window limiter, idempotency keys, audit hash chain, kill switches, Admin API v1, OTel, load test, security headers (§14) | missing (helmet headers partially present) |
-| Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | partial (ADR 0005, gap report) |
+| Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | partial (ADR 0005, gap report, `docs/webhooks.md`) |
 
-### 2.9 Configuration (§20)
+### 2.10 Configuration (§20)
 All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RESOURCE`, `INTERNAL_API_PORT`, `INTERNAL_API_SECRET`, `WEB_APP_IDENTITY`, `SIGNING_KEY_ENCRYPTION_KEY`, `JWKS_CACHE_MAX_AGE`, `ACCESS_TOKEN_DEFAULT_TTL`, session class lifetimes, `RECOVERY_WAIT_DAYS`, `REPORT_CODE_HMAC_SECRET`, `TURNSTILE_SECRET_KEY`, `GEOIP_DB_PATH`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LEGACY_DIRECT_AUTH_API_ENABLED` and `WEBHOOK_ALLOW_PRIVATE_TARGETS`.
 
 ---
@@ -242,6 +254,7 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 | R16 | Low | Pre-auth MFA token bound only to the user | §5 | **Fixed in Phase 1** |
 | R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | **Fixed in Phase 6** (full notification set with report codes; phone change stays on the legacy API) |
 | R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
+| R20 | Low | Product events and back-channel rows are enqueued right after the state change rather than inside one database transaction (repositories are not unit-of-work aware) | §12.1 | A crash between the change and the enqueue can drop an event; revocations themselves are never lost. Follow-up: a transaction runner shared by repositories and the outbox |
 | R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
 ---
@@ -273,6 +286,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 8 | Signed webhooks (subscriptions with rotating encrypted secrets, fan-out to clients with a grant for the user), delivery worker for webhooks and back-channel logout (leases, backoff, 24 h dead-letter, per-attempt records), SSRF-safe outbound client (send-time DNS vetting with pinned connections), `user.updated` / `session.revoked` / `grant.revoked` events, back-channel URI validation at client registration, `docs/webhooks.md`. No legacy contract changes |
 | 2026-09-30 | 7 | Account API (`/api/account/v1`): profile, sessions with apps and `is_current`, session / app revocation with back-channel cascade, security overview, activity feed; RFC 9470 challenge for stale `auth_time`; per-user and per-client limits; hosted deep-link `return_to` validation. No legacy contract changes |
 | 2026-09-30 | 6 | Account lifecycle: report codes in every security notification, "this wasn't me" lockdown with forced credential reset (e-mail re-verification, new password, factor review), e-mail change revert window, Path B recovery with scheduler (notices, readiness, expiry) and change freeze, soft/restore/hard deletion, new-device notices, lifecycle maintenance job. Legacy contract notes: the e-mail-change notice to the old address is now a security notification (masked new address, report code); legacy login/social login return `403 ACCOUNT_DELETION_SCHEDULED` for accounts scheduled for deletion; TOTP / recovery-code / e-mail changes return `409 ACCOUNT_RECOVERY_PENDING` during a Path B wait |
 | 2026-09-30 | 5 | Passkeys: registration, usernameless login, second factor, UV step-up, counter policy, management in the account portal (`/internal/interaction/v1/account/*`: security view, step-up, passkeys, TOTP with server-rendered QR, recovery codes). TOTP added/removed and recovery-code regeneration now send security notifications. Legacy contract note: a passkey-only account gets `403 PASSKEY_SIGN_IN_REQUIRED` from the legacy password login, legacy social login and legacy step-up (it could otherwise be downgraded to password-only); disabling TOTP keeps recovery codes while passkeys remain |

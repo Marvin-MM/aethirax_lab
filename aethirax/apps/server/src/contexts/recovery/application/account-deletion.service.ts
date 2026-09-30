@@ -88,6 +88,8 @@ export class AccountDeletionService {
   async hardDeleteDue(now: Date = new Date()): Promise<number> {
     let deleted = 0;
     for (const userId of await this.deps.lifecycle.findDueForHardDelete(now, 100)) {
+      // The grants that define who hears about this user go with the user row.
+      const audience = await this.deps.events.audienceFor?.(userId);
       if (!(await this.deps.lifecycle.hardDelete(userId, now))) continue;
       deleted++;
       await this.deps.auditSubjects.pseudonymize(userId).catch(() => undefined);
@@ -101,7 +103,7 @@ export class AccountDeletionService {
         actorType: 'system',
         severity: 'warning',
       });
-      await this.deps.events.publish({ type: 'user.deleted', userId, occurredAt: now });
+      await this.deps.events.publish({ type: 'user.deleted', userId, occurredAt: now, ...(audience && { audience }) });
     }
     return deleted;
   }

@@ -17,6 +17,7 @@ import type { IAuditLogRepository } from '../../../ports/outbound/index.js';
 import { encryptWithKeyRing } from '../../../shared/crypto/encryption.js';
 import type { KeyLike } from '../../../shared/crypto/key-ring.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import type { IProductEventPublisher } from '../../events/ports/product-events.port.js';
 
 export const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 const LOGOUT_TOKEN_TTL_SECONDS = 120;
@@ -44,6 +45,7 @@ export class GrantRevocationService {
     private readonly audit: IAuditLogRepository,
     private readonly payloadKey: KeyLike,
     private readonly issuer: string,
+    private readonly events?: IProductEventPublisher,
   ) {}
 
   async revokeGrants(grantIds: readonly string[], reason: GrantRevocationReason, now: Date = new Date()): Promise<RevokedGrant[]> {
@@ -62,6 +64,17 @@ export class GrantRevocationService {
       });
     }
     await this.enqueueBackchannelLogout(revoked, now);
+    for (const grant of revoked) {
+      // §12.2 `grant.revoked`: to the client whose grant ended.
+      const client = await this.clients.findById(grant.clientInternalId);
+      await this.events?.publish({
+        type: 'grant.revoked',
+        userId: grant.userId,
+        occurredAt: now,
+        audience: [grant.clientInternalId],
+        data: { client_id: client?.clientId ?? null, sid: grant.ssoSessionHandle, reason },
+      });
+    }
     return revoked;
   }
 

@@ -83,6 +83,13 @@ async function bootstrap() {
   }, 5 * 60 * 1000);
   lifecycleTimer.unref();
 
+  // Webhook + back-channel logout delivery (§12): SKIP LOCKED claims with a
+  // lease, so several replicas can poll without double delivery.
+  const deliveryTimer = setInterval(() => {
+    container.events.worker.runOnce().catch((err: unknown) => logger.error({ err }, '[Events] delivery cycle failed'));
+  }, 2000);
+  deliveryTimer.unref();
+
   // Start background jobs
   const prisma = getPrismaClient();
   const outboxPayloadKeyRing = resolveKeyRing({

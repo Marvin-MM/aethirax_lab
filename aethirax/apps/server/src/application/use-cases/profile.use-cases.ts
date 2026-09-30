@@ -28,6 +28,7 @@ import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js'
 import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
 import type { ISensitiveChangeGuard } from '../../contexts/identity/ports/sensitive-change-guard.port.js';
 import { maskEmail } from '../../contexts/notification/domain/security-notification.js';
+import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
 
 // ---------------------------------------------------------------------------
 // Get Profile
@@ -59,6 +60,7 @@ export class UpdateProfileUseCase {
     private readonly userRepo: IUserRepository,
     private readonly auditRepo: IAuditLogRepository,
     private readonly rbac: RbacService,
+    private readonly events?: IProductEventPublisher,
   ) {}
 
   async execute(params: {
@@ -105,6 +107,9 @@ export class UpdateProfileUseCase {
       userAgent: params.userAgent,
       metadata: { fields: Object.keys(updates) },
     });
+    if (Object.keys(updates).length > 0) {
+      await this.events?.publish({ type: 'user.updated', userId: params.userId, occurredAt: new Date(), data: { fields: Object.keys(updates) } });
+    }
 
     const { roleName, permissions } = await this.rbac.resolve(updated.roleId);
     return toPublicUser(updated, [], roleName, permissions);

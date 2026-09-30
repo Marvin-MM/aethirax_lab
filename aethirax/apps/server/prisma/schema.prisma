@@ -636,6 +636,7 @@ model OAuthClient {
   post_logout_redirect_uris OAuthClientPostLogoutRedirectUri[]
   return_urls             OAuthClientReturnUrl[]
   grants                  OAuthGrant[]
+  webhook_subscriptions   WebhookSubscription[]
 
   @@map("oauth_clients")
 }
@@ -813,4 +814,79 @@ model RolePermission {
   @@id([role_id, permission_id])
   @@index([permission_id])
   @@map("role_permissions")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8: product events (signed webhooks) and delivery records (§12)
+// ---------------------------------------------------------------------------
+enum WebhookSubscriptionStatus {
+  active
+  disabled
+}
+
+model WebhookSubscription {
+  id          String                    @id @default(uuid()) @db.Uuid
+  client_id   String                    @db.Uuid
+  /// HTTPS only; validated at registration and re-resolved at send time (SSRF guard).
+  url         String
+  event_types String[]
+  status      WebhookSubscriptionStatus @default(active)
+  created_at  DateTime                  @default(now()) @db.Timestamptz
+  updated_at  DateTime                  @updatedAt @db.Timestamptz
+
+  client     OAuthClient                 @relation(fields: [client_id], references: [id], onDelete: Cascade)
+  secrets    WebhookSubscriptionSecret[]
+  deliveries WebhookDelivery[]
+
+  @@index([status])
+  @@index([client_id])
+  @@map("webhook_subscriptions")
+}
+
+/// Signing secrets (≤ 2 active for rotation), encrypted at rest with a key ring.
+model WebhookSubscriptionSecret {
+  id               String    @id @default(uuid()) @db.Uuid
+  subscription_id  String    @db.Uuid
+  kid              String    @db.VarChar(50)
+  secret_encrypted String
+  created_at       DateTime  @default(now()) @db.Timestamptz
+  expires_at       DateTime? @db.Timestamptz
+  revoked_at       DateTime? @db.Timestamptz
+
+  subscription WebhookSubscription @relation(fields: [subscription_id], references: [id], onDelete: Cascade)
+
+  @@unique([subscription_id, kid])
+  @@map("webhook_subscription_secrets")
+}
+
+enum WebhookDeliveryStatus {
+  succeeded
+  failed
+  dead_letter
+}
+
+/// One row per delivery attempt (webhooks and back-channel logout). Response bodies are never stored.
+model WebhookDelivery {
+  id               String                @id @default(uuid()) @db.Uuid
+  outbox_event_id  String                @db.Uuid
+  kind             OutboxEventKind
+  subscription_id  String?               @db.Uuid
+  /// Receiving OAuth client (back-channel logout).
+  client_id        String?               @db.VarChar(128)
+  event_id         String?               @db.Uuid
+  attempt          Int                   @db.SmallInt
+  status           WebhookDeliveryStatus
+  response_status  Int?                  @db.SmallInt
+  duration_ms      Int?
+  next_attempt_at  DateTime?             @db.Timestamptz
+  delivered_at     DateTime?             @db.Timestamptz
+  last_error       String?               @db.VarChar(500)
+  created_at       DateTime              @default(now()) @db.Timestamptz
+
+  subscription WebhookSubscription? @relation(fields: [subscription_id], references: [id], onDelete: SetNull)
+
+  @@index([outbox_event_id])
+  @@index([subscription_id, created_at])
+  @@index([status, created_at])
+  @@map("webhook_deliveries")
 }
