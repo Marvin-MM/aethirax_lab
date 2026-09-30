@@ -29,6 +29,9 @@ export const SECURITY_NOTIFICATION_TYPES = [
   'refresh_token_reuse',
   'new_app_authorized',
   'signup_attempt_existing_account',
+  'security_lockdown',
+  'email_change_reverted',
+  'account_restored',
 ] as const;
 
 export type SecurityNotificationType = (typeof SECURITY_NOTIFICATION_TYPES)[number];
@@ -45,6 +48,14 @@ export interface SecurityNotificationDetails {
   maskedAddress?: string;
 }
 
+/** One-time codes printed in a notification (plaintext only until delivery). */
+export interface SecurityNotificationCodes {
+  /** 12-digit Path B cancellation code (§10.1). */
+  cancelCode?: string;
+  /** 12-digit e-mail change revert code, sent to the OLD address (§10.3). */
+  revertCode?: string;
+}
+
 export interface SecurityNotification {
   type: SecurityNotificationType;
   userId: string;
@@ -54,6 +65,7 @@ export interface SecurityNotification {
   /** Stable id of the triggering event; makes enqueueing idempotent. */
   eventId: string;
   details?: SecurityNotificationDetails;
+  codes?: SecurityNotificationCodes;
 }
 
 /** "ada@example.com" → "a**@example.com". */

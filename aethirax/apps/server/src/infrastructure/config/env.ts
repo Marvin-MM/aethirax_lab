@@ -159,6 +159,11 @@ const envSchema = z.object({
   INTERACTION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
   // Passkeys (§9): RP ID = the PUBLIC_ORIGIN host; this is the display name.
   WEBAUTHN_RP_NAME: z.string().min(1).max(64).default('Aethirax'),
+  // Account lifecycle (§10). Path B waiting period: 3–7 days.
+  RECOVERY_WAIT_DAYS: z.coerce.number().int().min(3).max(7).default(5),
+  // HMAC key for 12-digit report / cancellation / revert codes (>= 32 chars); _RING (JSON) enables rotation.
+  REPORT_CODE_HMAC_SECRET: z.string().min(32, 'REPORT_CODE_HMAC_SECRET must be at least 32 characters'),
+  REPORT_CODE_HMAC_KEY_RING: z.string().optional(),
 
   // ---- OIDC provider (§8) --------------------------------------------------------
   // Key-encryption key for signing keys at rest (AES-256-GCM, 64 hex chars).
@@ -259,6 +264,12 @@ const envSchema = z.object({
   RATE_LIMIT_SIGNUP_IP_EMAIL_MAX: z.preprocess((v) => Number(v ?? 2), z.number().positive()),
   RATE_LIMIT_SIGNUP_IP_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
   RATE_LIMIT_PASSWORD_RESET_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
+  // §10.1 / §10.2: strict, separate limits for starting Path B recovery and
+  // for the 12-digit code flows ("this wasn't me", revert, cancel).
+  RATE_LIMIT_RECOVERY_START_IP_MAX: z.coerce.number().int().positive().default(10), // per hour
+  RATE_LIMIT_RECOVERY_START_EMAIL_MAX: z.coerce.number().int().positive().default(3), // per 24 hours
+  RATE_LIMIT_SECURITY_CODE_IP_MAX: z.coerce.number().int().positive().default(10), // per hour
+  RATE_LIMIT_SECURITY_CODE_EMAIL_MAX: z.coerce.number().int().positive().default(5), // per hour
   RATE_LIMIT_PASSWORD_RESET_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),

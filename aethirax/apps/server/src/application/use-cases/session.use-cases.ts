@@ -10,6 +10,7 @@ import type { SessionService } from '../../contexts/session/application/session.
 import { maskIp } from '../../contexts/session/domain/device.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import type { SessionInfo } from '../../shared/types/index.js';
+import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
 
 export interface LogoutInput {
   /** Public handle of the session making the request. */
@@ -56,6 +57,8 @@ export class LogoutAllUseCase {
   constructor(
     private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
+    private readonly notifier?: ISecurityNotifier,
+    private readonly userEmail?: (userId: string) => Promise<string | null>,
   ) {}
 
   async execute(input: LogoutInput): Promise<number> {
@@ -82,6 +85,10 @@ export class LogoutAllUseCase {
       metadata: { newVersion },
       ...actorFields(input),
     });
+    const email = this.notifier && this.userEmail ? await this.userEmail(input.userId) : null;
+    if (email) {
+      await this.notifier!.notify({ type: 'all_sessions_revoked', userId: input.userId, recipients: [email], occurredAt: new Date(), eventId: crypto.randomUUID(), details: { ipAddress: input.ipAddress } });
+    }
 
     return handles.length;
   }

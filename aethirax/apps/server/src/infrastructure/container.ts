@@ -67,7 +67,6 @@ import { OutboxSecurityNotifier } from '../contexts/notification/adapters/outbox
 import type { ISecurityNotifier } from '../contexts/notification/ports/security-notifier.port.js';
 import { RecoveryEmailService } from '../contexts/identity/application/recovery-email.use-cases.js';
 import { PrismaRecoveryEmailRepository } from '../contexts/identity/adapters/persistence/prisma-recovery-email.repository.js';
-import { allowAllSensitiveChanges } from '../contexts/identity/ports/sensitive-change-guard.port.js';
 import { PrismaStaffAdminRepository } from '../contexts/identity/adapters/persistence/prisma-staff-admin.repository.js';
 import { LegalService } from '../contexts/legal/application/legal.service.js';
 import { PrismaLegalRepository } from '../contexts/legal/adapters/persistence/prisma-legal.repository.js';
@@ -78,6 +77,10 @@ import { InteractionService } from '../contexts/oidc/application/interaction.ser
 import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
 import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
+import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
+import { SecurityCodeService } from '../contexts/recovery/application/security-code.service.js';
+import { PrismaRecoveryRequestRepository, PrismaSecurityCodeRepository } from '../contexts/recovery/adapters/persistence/prisma-recovery.repositories.js';
+import { RecoveryAwareChangeGuard } from '../contexts/recovery/application/recovery-aware-change-guard.js';
 import { PasskeyService } from '../contexts/credential/application/passkey.service.js';
 import { PrismaPasskeyRepository } from '../contexts/credential/adapters/persistence/prisma-passkey.repository.js';
 import { RedisWebAuthnChallengeStore } from '../contexts/credential/adapters/persistence/redis-webauthn-challenge.store.js';
@@ -134,6 +137,8 @@ export interface Container {
   recoveryCodeRepo: IRecoveryCodeRepository;
   // Phase 4: OIDC provider
   oidc: OidcServices;
+  // Phase 6: account lifecycle
+  lifecycle: LifecycleServices;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -277,7 +282,15 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   // Resend asynchronously, with retry/backoff and SKIP LOCKED concurrency.
   const emailOutboxRepo = new PrismaEmailOutboxRepository(prisma);
   const emailSender = new ResendEmailClient(emailOutboxRepo, outboxPayloadKeyRing);
-  const securityNotifier = new OutboxSecurityNotifier(emailOutboxRepo);
+  // Phase 6: every security notification carries a 12-digit report code.
+  const securityCodes = new SecurityCodeService(
+    new PrismaSecurityCodeRepository(prisma),
+    resolveKeyRing({ ringJson: env.REPORT_CODE_HMAC_KEY_RING, currentSecret: env.REPORT_CODE_HMAC_SECRET }),
+  );
+  const securityNotifier = new OutboxSecurityNotifier(emailOutboxRepo, { reportCodes: securityCodes, payloadKey: outboxPayloadKeyRing });
+  // §10.1: e-mail, recovery-email and second-factor changes freeze during a Path B recovery.
+  const recoveryRequestRepo = new PrismaRecoveryRequestRepository(prisma);
+  const sensitiveChangeGuard = new RecoveryAwareChangeGuard(recoveryRequestRepo, auditRepo);
 
   const smsSender = overrides.smsSender ?? new AfricasTalkingSmsSender({
     apiKey: env.AT_API_KEY,
@@ -348,7 +361,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const logoutUseCase = new LogoutUseCase(sessionService, auditRepo);
-  const logoutAllUseCase = new LogoutAllUseCase(sessionService, auditRepo);
+  const logoutAllUseCase = new LogoutAllUseCase(sessionService, auditRepo, securityNotifier, async (id) => (await userRepo.findById(id))?.email ?? null);
   const revokeSessionUseCase = new RevokeSessionUseCase(sessionService, auditRepo);
   const listSessionsUseCase = new ListSessionsUseCase(sessionService);
 
@@ -367,11 +380,11 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const confirmPasswordResetUseCase = new ConfirmPasswordResetUseCase(
-    userRepo, verificationRepo, sessionService, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker,
+    userRepo, verificationRepo, sessionService, auditRepo, passwordHasher, otpHasher, cacheStore, breachChecker, securityNotifier,
   );
 
   const changePasswordUseCase = new ChangePasswordUseCase(
-    userRepo, passwordHasher, sessionService, auditRepo, breachChecker,
+    userRepo, passwordHasher, sessionService, auditRepo, breachChecker, securityNotifier,
   );
 
   const oauthAuthorizeUseCase = new OAuthAuthorizeUseCase(cacheStore, oauthProviderFactory);
@@ -394,22 +407,28 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const updateProfileUseCase = new UpdateProfileUseCase(userRepo, auditRepo, rbacService);
   const updatePhoneUseCase = new UpdatePhoneUseCase(userRepo, auditRepo);
   const requestEmailChangeUseCase = new RequestEmailChangeUseCase(
-    userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher,
+    userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher, securityNotifier, sensitiveChangeGuard,
   );
+  // The revert hook is bound once the lifecycle services exist (below).
+  let onEmailChanged: ((user: { id: string }, oldEmail: string, newEmail: string, meta: { ipAddress: string; userAgent: string }) => Promise<void>) | null = null;
   const completeEmailChangeUseCase = new CompleteEmailChangeUseCase(
     userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionService,
+    async (user, oldEmail, newEmail, meta) => {
+      await auditSubjectMapRepo.upsert(user.id, newEmail, meta.ipAddress).catch(() => undefined);
+      await onEmailChanged?.(user, oldEmail, newEmail, meta);
+    },
   );
   const validateSessionUseCase = new ValidateSessionUseCase(sessionService, accountStateService);
   const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionService, cookieKeyRing);
 
   const setupTotpUseCase = new SetupTotpUseCase(
-    userRepo, mfaFactorRepo, totpService, auditRepo, totpEncryptionKeyRing,
+    userRepo, mfaFactorRepo, totpService, auditRepo, totpEncryptionKeyRing, sensitiveChangeGuard,
   );
   const activateTotpUseCase = new ActivateTotpUseCase(
-    userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, auditRepo, totpEncryptionKeyRing, securityNotifier,
+    userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, auditRepo, totpEncryptionKeyRing, securityNotifier, sensitiveChangeGuard,
   );
-  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo, secondFactorInventory, securityNotifier);
-  const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo, securityNotifier);
+  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo, secondFactorInventory, securityNotifier, sensitiveChangeGuard);
+  const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo, securityNotifier, sensitiveChangeGuard);
   const verifyMfaChallengeUseCase = new VerifyMfaChallengeUseCase(
     userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, preAuthTokenStore,
     cacheStore, sessionService, auditRepo, totpEncryptionKeyRing,
@@ -420,9 +439,10 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   // --- Phase 2: identity & legal ---
+  const recoveryEmailRepo = new PrismaRecoveryEmailRepository(prisma);
   const recoveryEmailService = new RecoveryEmailService(
-    userRepo, new PrismaRecoveryEmailRepository(prisma), verificationRepo, otpHasher, emailSender,
-    securityNotifier, auditRepo, rateLimiter, cacheStore, allowAllSensitiveChanges,
+    userRepo, recoveryEmailRepo, verificationRepo, otpHasher, emailSender,
+    securityNotifier, auditRepo, rateLimiter, cacheStore, sensitiveChangeGuard,
   );
   const legalService = new LegalService(new PrismaLegalRepository(prisma), auditRepo);
   const staffAdminRepo = new PrismaStaffAdminRepository(prisma);
@@ -449,6 +469,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     notifier: securityNotifier,
     audit: auditRepo,
     config: { rpId: new URL(env.PUBLIC_ORIGIN).hostname, rpName: env.WEBAUTHN_RP_NAME, origin: env.PUBLIC_ORIGIN },
+    guard: sensitiveChangeGuard,
   });
   const signInFlow = new SignInFlow({
     interactions: interactionService,
@@ -481,6 +502,34 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     signIn: signInFlow,
     outboxPayloadKey: outboxPayloadKeyRing,
   });
+
+  // --- Phase 6: account lifecycle ---
+  const lifecycle = wireLifecycle({
+    env, prisma, redis,
+    users: userRepo,
+    audit: auditRepo,
+    auditSubjects: auditSubjectMapRepo,
+    notifier: securityNotifier,
+    sessions: sessionService,
+    interactions: interactionService,
+    signIn: signInFlow,
+    passkeys: passkeyService,
+    disableTotp: disableMfaUseCase,
+    mfaFactors: mfaFactorRepo,
+    recoveryCodes: recoveryCodeRepo,
+    recoveryEmails: recoveryEmailRepo,
+    recoveryRequests: recoveryRequestRepo,
+    securityCodes,
+    verifications: verificationRepo,
+    emailSender,
+    otpHasher,
+    passwordHasher,
+    breachChecker,
+    rateLimiter,
+    cache: cacheStore,
+    grants: oidc.revocation,
+  });
+  onEmailChanged = (user, oldEmail, newEmail, meta) => lifecycle.reports.recordEmailChange(user, oldEmail, newEmail, meta);
 
   const internalApiKeyRing = resolveKeyRing({
     ringJson: env.INTERNAL_API_KEY_RING,
@@ -516,5 +565,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     interactionService, signInFlow, passwordAuthenticator, secondFactorVerifier, passkeyService, internalApiKeyRing,
     userRepo, recoveryCodeRepo,
     oidc,
+    lifecycle,
   };
 }

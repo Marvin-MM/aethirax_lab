@@ -27,6 +27,7 @@ import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.
 import { AuditEventType } from '../../shared/types/index.js';
 import { OtpError, NotFoundError, AuthError } from '../../shared/errors/index.js';
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
+import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
 
 // ---------------------------------------------------------------------------
 // Request Password Reset
@@ -133,6 +134,7 @@ export class ConfirmPasswordResetUseCase {
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
     private readonly breachChecker: IBreachChecker,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: {
@@ -217,13 +219,15 @@ export class ConfirmPasswordResetUseCase {
     // limited to whatever this service's sorted-set index currently knows about.
     await this.sessions.revokeAll(user.id, 'credential_change');
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: user.id,
       eventType: AuditEventType.PASSWORD_RESET_COMPLETED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    await this.notifier?.notify({ type: 'password_changed', userId: user.id, recipients: [user.email], occurredAt: new Date(), eventId, details: { ipAddress: params.ipAddress } });
   }
 }
 
@@ -237,6 +241,7 @@ export class ChangePasswordUseCase {
     private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly breachChecker: IBreachChecker,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: {
@@ -297,13 +302,15 @@ export class ChangePasswordUseCase {
     });
     const newVersion = rotated.newVersion;
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.PASSWORD_CHANGED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    await this.notifier?.notify({ type: 'password_changed', userId: user.id, recipients: [user.email], occurredAt: new Date(), eventId, details: { ipAddress: params.ipAddress } });
     void this.auditRepo.create({
       id: crypto.randomUUID(),
       userId: params.userId,
@@ -354,10 +361,12 @@ export class ChangePasswordUseCase {
       userAgent: params.userAgent,
       reason: 'credential_change',
     });
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.PASSWORD_CHANGED,
+      id: eventId, userId: user.id, eventType: AuditEventType.PASSWORD_CHANGED,
       ipAddress: params.ipAddress, userAgent: params.userAgent, metadata: { initialPassword: true },
     });
+    await this.notifier?.notify({ type: 'password_changed', userId: user.id, recipients: [user.email], occurredAt: new Date(), eventId, details: { ipAddress: params.ipAddress } });
     return toRotatedSession(rotated.secret, rotated.session);
   }
 }

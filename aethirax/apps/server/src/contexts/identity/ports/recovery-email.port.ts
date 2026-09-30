@@ -14,4 +14,6 @@ export interface IRecoveryEmailRepository {
   /** Promotes the pending address to active; returns the new active address, or null when nothing was pending. */
   promotePending(userId: string, at: Date, tx?: unknown): Promise<string | null>;
   remove(userId: string): Promise<void>;
+  /** Users whose ACTIVE recovery address is `email` (report codes sent there). */
+  findUserIdsByActiveEmail(email: string): Promise<string[]>;
 }

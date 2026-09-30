@@ -33,6 +33,12 @@ enum VerificationType {
   email_change
   // Proves control of a (pending) recovery e-mail address.
   recovery_email
+  // Phase 6: re-proves control of the primary e-mail during a forced
+  // credential reset, and the Path B account-recovery steps.
+  credential_reset
+  account_recovery_primary
+  account_recovery_secondary
+  account_recovery_complete
 }
 
 /// Passkeys live in webauthn_credentials (§9.1), not here.
@@ -150,9 +156,140 @@ model User {
   recovery_codes      UserRecoveryCode[]
   recovery_email      UserRecoveryEmail?
   oauth_grants        OAuthGrant[]
+  recovery_requests   AccountRecoveryRequest[]
+  email_change_history EmailChangeHistory[]
+  known_devices       UserKnownDevice[]
+  security_codes      SecurityCode[]
 
   @@index([role_id])
   @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: account lifecycle (§10)
+// ---------------------------------------------------------------------------
+enum SecurityCodePurpose {
+  /// "This wasn't me" report code printed in every security notification (§10.2).
+  report
+  /// Cancels a pending Path B recovery request (§10.1).
+  recovery_cancel
+}
+
+/// 12-digit single-use codes, stored as a keyed HMAC (kid recorded).
+model SecurityCode {
+  id         String              @id @default(uuid()) @db.Uuid
+  user_id    String              @db.Uuid
+  purpose    SecurityCodePurpose
+  /// Notification event id (report) or recovery request id (recovery_cancel).
+  ref_id     String?             @db.VarChar(100)
+  code_hash  String              @db.VarChar(128)
+  kid        String              @db.VarChar(50)
+  created_at DateTime            @default(now()) @db.Timestamptz
+  expires_at DateTime            @db.Timestamptz
+  used_at    DateTime?           @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, purpose, used_at])
+  @@index([expires_at])
+  @@map("security_codes")
+}
+
+enum SecurityReportStatus {
+  open
+  reviewed
+}
+
+/// "This wasn't me" reports for admin review. `user_id` is a plain UUID
+/// (no FK) so reports outlive a hard delete.
+model SecurityReport {
+  id                String               @id @default(uuid()) @db.Uuid
+  user_id           String               @db.Uuid
+  notification_type String?              @db.VarChar(64)
+  status            SecurityReportStatus @default(open)
+  created_at        DateTime             @default(now()) @db.Timestamptz
+  created_ip        String               @db.VarChar(64)
+  created_user_agent String              @db.VarChar(512)
+  reviewed_at       DateTime?            @db.Timestamptz
+  reviewed_by       String?              @db.Uuid
+  review_notes      String?
+
+  @@index([status, created_at])
+  @@index([user_id])
+  @@map("security_reports")
+}
+
+enum AccountRecoveryStatus {
+  pending_wait
+  ready
+  completed
+  cancelled
+  expired
+}
+
+enum AccountRecoveryChannel {
+  recovery_email
+  support
+}
+
+/// Path B recovery (§10.1): all second factors lost.
+model AccountRecoveryRequest {
+  id                  String                 @id @default(uuid()) @db.Uuid
+  user_id             String                 @db.Uuid
+  status              AccountRecoveryStatus  @default(pending_wait)
+  channel             AccountRecoveryChannel
+  requested_at        DateTime               @default(now()) @db.Timestamptz
+  available_at        DateTime               @db.Timestamptz
+  completed_at        DateTime?              @db.Timestamptz
+  cancelled_at        DateTime?              @db.Timestamptz
+  cancel_reason       String?                @db.VarChar(64)
+  created_ip          String                 @db.VarChar(64)
+  created_user_agent  String                 @db.VarChar(512)
+  halfway_notified_at DateTime?              @db.Timestamptz
+  final_notified_at   DateTime?              @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, status])
+  @@index([status, available_at])
+  @@map("account_recovery_requests")
+}
+
+/// Email change revert window (§10.3). Purged once the window closes.
+model EmailChangeHistory {
+  id                String    @id @default(uuid()) @db.Uuid
+  user_id           String    @db.Uuid
+  old_email         String    @db.VarChar(320)
+  new_email         String    @db.VarChar(320)
+  changed_at        DateTime  @default(now()) @db.Timestamptz
+  revert_code_hash  String    @db.VarChar(128)
+  revert_code_kid   String    @db.VarChar(50)
+  revert_expires_at DateTime  @db.Timestamptz
+  reverted_at       DateTime? @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([old_email])
+  @@index([revert_expires_at])
+  @@map("email_change_history")
+}
+
+/// Devices and countries a user has signed in from (new-sign-in notices).
+model UserKnownDevice {
+  id            String   @id @default(uuid()) @db.Uuid
+  user_id       String   @db.Uuid
+  /// SHA-256 of browser family + OS family + device type (no raw UA).
+  device_hash   String   @db.VarChar(64)
+  /// ISO country code, when GeoIP is configured.
+  country       String?  @db.VarChar(2)
+  first_seen_at DateTime @default(now()) @db.Timestamptz
+  last_seen_at  DateTime @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, device_hash, country])
+  @@map("user_known_devices")
 }
 
 // ---------------------------------------------------------------------------

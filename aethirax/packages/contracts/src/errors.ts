@@ -56,6 +56,10 @@ export const ERROR_CODES = [
   // Phase 5+: passkeys
   'PASSKEY_VERIFICATION_FAILED',
   'PASSKEY_SIGN_IN_REQUIRED',
+  // Phase 6+: account lifecycle
+  'ACCOUNT_DELETION_SCHEDULED',
+  'ACCOUNT_RECOVERY_PENDING',
+  'SECURITY_CODE_INVALID',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

@@ -21,6 +21,8 @@ export interface IPasskeyRepository {
   recordUse(id: string, signCount: number | null, backupState: boolean, at: Date): Promise<void>;
   rename(userId: string, id: string, deviceName: string): Promise<boolean>;
   revoke(userId: string, id: string, at: Date): Promise<boolean>;
+  /** Path B completion / security review: revokes every passkey of the user. */
+  revokeAll(userId: string, at: Date): Promise<number>;
 }
 
 export type WebAuthnCeremony = 'register' | 'login' | 'mfa' | 'step_up';

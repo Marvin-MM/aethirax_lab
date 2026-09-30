@@ -9,6 +9,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { RequestEmailChangeUseCase, CompleteEmailChangeUseCase } from '../../../src/application/use-cases/profile.use-cases.js';
+import type { SecurityNotification } from '../../../src/contexts/notification/domain/security-notification.js';
 import {
   createMockUserRepo,
   createMockPasswordHasher,
@@ -64,9 +65,11 @@ describe('RequestEmailChangeUseCase (Priority 10)', () => {
     const user = makeTestUser({ email: 'old@example.com', passwordHash: 'hashed:correct-pass' });
     const { userRepo } = buildUserStore(user);
     const emailSender = createMockEmailSender();
+    const notices: SecurityNotification[] = [];
 
     const useCase = new RequestEmailChangeUseCase(
       userRepo, createMockPasswordHasher(), createMockAuditRepo(), createMockVerificationRepo(), emailSender, createMockOtpHasher(),
+      { notify: async (n) => { notices.push(n); } },
     );
 
     await useCase.execute({
@@ -74,7 +77,9 @@ describe('RequestEmailChangeUseCase (Priority 10)', () => {
     });
 
     expect(emailSender.sent.some((e) => e.to === 'new@example.com' && e.type === 'verification')).toBe(true);
-    expect(emailSender.sent.some((e) => e.to === 'old@example.com')).toBe(true);
+    // The OLD address gets a security notification (with a report code), the new one only the OTP.
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ type: 'email_change_requested', recipients: ['old@example.com'], details: { maskedAddress: 'n**@example.com' } });
   });
 
   test('rejects a new email that already belongs to a verified account', async () => {

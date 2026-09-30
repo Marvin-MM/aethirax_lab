@@ -36,7 +36,7 @@ import type { SocialProviderRegistry } from '../../identity/application/social-p
 import type { ISecurityNotifier } from '../../notification/ports/security-notifier.port.js';
 import { maskEmail } from '../../notification/domain/security-notification.js';
 import { ACR_AAL2 } from '../../credential/domain/assurance.js';
-import { acceptNewPassword } from '../../credential/domain/password-policy.js';
+import { acceptNewPassword, assertSecondFactorRemovalAllowed } from '../../credential/domain/password-policy.js';
 import { contextWordsFromEmail } from '../../../domain/value-objects/password-blocklist.js';
 import { Email } from '../../../domain/value-objects/email.js';
 import type { SendEmailVerificationUseCase, ConfirmEmailVerificationUseCase } from '../../../application/use-cases/email-verification.use-cases.js';
@@ -65,8 +65,23 @@ export interface AuthorizationCompletion {
   errorRedirect(state: InteractionState, error: string, description: string): string | null;
 }
 
+/** Account-lifecycle hooks (Phase 6), installed by the container. */
+export interface SignInLifecycle {
+  /** "Restore my account" for an account scheduled for deletion. */
+  restoreAccount(userId: string, meta: { ipAddress: string; userAgent: string }): Promise<void>;
+  /** A successful second-factor sign-in cancels a pending Path B recovery. */
+  onSecondFactorSignIn(userId: string, meta: { ipAddress: string; userAgent: string }): Promise<void>;
+  /** 6-digit code proving control of the primary address during a forced credential reset. */
+  sendResetCode(userId: string, email: string, meta: { ipAddress: string; userAgent: string }): Promise<void>;
+  verifyResetCode(userId: string, code: string): Promise<void>;
+  /** Removes the second factors the user chose not to keep during the security review. */
+  removeFactors(userId: string, input: { passkeyIds: string[]; totp: boolean }, meta: { ipAddress: string; userAgent: string }): Promise<void>;
+  listFactors(userId: string): Promise<{ passkeys: { id: string; device_name: string; synced: boolean }[]; totp: boolean }>;
+}
+
 export class SignInFlow {
   private authorization: AuthorizationCompletion | null = null;
+  private lifecycle: SignInLifecycle | null = null;
 
   constructor(
     private readonly deps: {
@@ -94,6 +109,10 @@ export class SignInFlow {
 
   setAuthorizationCompletion(handler: AuthorizationCompletion): void {
     this.authorization = handler;
+  }
+
+  setLifecycle(lifecycle: SignInLifecycle): void {
+    this.lifecycle = lifecycle;
   }
 
   // ---------------------------------------------------------------------------
@@ -214,7 +233,73 @@ export class SignInFlow {
       // Generic: the same failure a wrong code produces.
       throw new OtpError('Invalid verification code.', 'OTP_INVALID');
     }
+    if (state.reset?.codeSent && !state.reset.emailVerified && this.lifecycle) {
+      // Forced credential reset: re-proving control of the primary address.
+      await this.lifecycle.verifyResetCode(state.subject.userId, code);
+      state.reset.emailVerified = true;
+      return this.advance(state, ctx);
+    }
     await this.deps.confirmEmailCode.execute({ userId: state.subject.userId, otp: code, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    return this.advance(state, ctx);
+  }
+
+  /** "Restore my account" (§10.4): offered only after credentials + second factor. */
+  async restoreAccount(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+    const step = await this.nextStep(state, ctx);
+    if (step?.type !== 'show_restore_account' || !state.subject || !this.lifecycle) throw new AuthError('Unexpected step.', 'INTERACTION_STEP_INVALID', 409);
+    await this.lifecycle.restoreAccount(state.subject.userId, ctx);
+    return this.advance(state, ctx);
+  }
+
+  /** New password during a forced credential reset (§10.2). */
+  async setNewPassword(state: InteractionState, newPassword: string, ctx: RequestContext): Promise<FlowOutcome> {
+    const step = await this.nextStep(state, ctx);
+    if (step?.type !== 'show_password_change' || !state.subject) throw new AuthError('Unexpected step.', 'INTERACTION_STEP_INVALID', 409);
+    const user = await this.deps.users.findById(state.subject.userId);
+    if (!user) throw new InvalidCredentialsError();
+    const counts = await this.deps.inventory.count(user.id);
+    const decision = acceptNewPassword(newPassword, counts.totp + counts.passkeys > 0);
+    await assertPasswordNotBreached({
+      breachChecker: this.deps.breachChecker,
+      auditRepo: this.deps.audit,
+      password: decision.password.rawValue,
+      userId: user.id,
+      ipAddress: ctx.ipAddress,
+      userAgent: ctx.userAgent,
+      contextWords: [...contextWordsFromEmail(user.email), user.firstName, user.lastName],
+    });
+    if (user.passwordHash && await this.deps.passwordHasher.verify(user.passwordHash, decision.password.rawValue)) {
+      throw new AuthError('Choose a password you have not used for this account.', 'VALIDATION_ERROR', 400);
+    }
+    await this.deps.users.update(user.id, {
+      passwordHash: await this.deps.passwordHasher.hash(decision.password.rawValue),
+      passwordRequiresSecondFactor: decision.requiresSecondFactor,
+      passwordChangedAt: new Date(),
+      passwordUpgradeRequired: false,
+    });
+    state.reset = { ...(state.reset ?? { codeSent: false, emailVerified: false }), passwordSet: true };
+    const eventId = crypto.randomUUID();
+    void this.deps.audit.create({ id: eventId, userId: user.id, eventType: AuditEventType.PASSWORD_CHANGED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { context: 'credential_reset' } });
+    await this.deps.notifier.notify({ type: 'password_changed', userId: user.id, recipients: [user.email], occurredAt: new Date(), eventId, details: { ipAddress: ctx.ipAddress } });
+    return this.advance(state, ctx);
+  }
+
+  /** Second-factor review that ends a forced credential reset (§10.2). */
+  async reviewFactors(state: InteractionState, input: { removePasskeyIds: string[]; removeTotp: boolean }, ctx: RequestContext): Promise<FlowOutcome> {
+    const step = await this.nextStep(state, ctx);
+    if (step?.type !== 'show_factor_review' || !state.subject || !this.lifecycle) throw new AuthError('Unexpected step.', 'INTERACTION_STEP_INVALID', 409);
+    const userId = state.subject.userId;
+    const user = await this.deps.users.findById(userId);
+    if (!user) throw new InvalidCredentialsError();
+    const current = await this.lifecycle.listFactors(userId);
+    const removePasskeys = input.removePasskeyIds.filter((id) => current.passkeys.some((p) => p.id === id));
+    const remaining = current.passkeys.length - removePasskeys.length + (current.totp && !input.removeTotp ? 1 : 0);
+    assertSecondFactorRemovalAllowed({ hasPassword: user.passwordHash !== null, passwordRequiresSecondFactor: user.passwordRequiresSecondFactor, remainingSecondFactorsAfterRemoval: remaining });
+    if (removePasskeys.length > 0 || (input.removeTotp && current.totp)) {
+      await this.lifecycle.removeFactors(userId, { passkeyIds: removePasskeys, totp: input.removeTotp && current.totp }, ctx);
+    }
+    await this.deps.users.update(userId, { credentialResetRequired: false });
+    void this.deps.audit.create({ id: crypto.randomUUID(), userId, eventType: AuditEventType.CREDENTIAL_RESET_COMPLETED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, severity: 'warning', metadata: { removedPasskeys: removePasskeys.length, removedTotp: input.removeTotp && current.totp } });
     return this.advance(state, ctx);
   }
 
@@ -288,11 +373,35 @@ export class SignInFlow {
 
     if (state.purpose === 'admin_sign_in' && !user.isStaffAdmin) throw new InvalidCredentialsError();
 
+    // §10.4: a scheduled deletion blocks sign-in except for the restore choice.
+    if (user.status === 'deletion_scheduled') {
+      return { type: 'show_restore_account', hard_delete_after: (user.hardDeleteAfter ?? new Date()).toISOString() };
+    }
+
     const legal = await this.deps.legal.required(user.id);
     if (legal.length > 0) return { type: 'show_terms', documents: legal.map(toLegalSummary) };
 
-    if (user.credentialResetRequired) return { type: 'show_password_change', reason: 'credential_reset_required' };
+    if (user.credentialResetRequired) return this.credentialResetStep(state, user.id, user.email, ctx);
     return null;
+  }
+
+  /**
+   * Forced credential reset (§10.2): the password may be known to an
+   * attacker, so control of the primary address is proven again, then a new
+   * password is set and the second factors are reviewed.
+   */
+  private async credentialResetStep(state: InteractionState, userId: string, email: string, ctx: RequestContext): Promise<InteractionStep> {
+    state.reset ??= { codeSent: false, emailVerified: false, passwordSet: false };
+    if (!state.reset.emailVerified && this.lifecycle) {
+      if (!state.reset.codeSent) {
+        await this.lifecycle.sendResetCode(userId, email, ctx);
+        state.reset.codeSent = true;
+      }
+      return { type: 'show_verify_email', masked_email: maskEmail(email) };
+    }
+    if (!state.reset.passwordSet) return { type: 'show_password_change', reason: 'credential_reset_required' };
+    const factors = this.lifecycle ? await this.lifecycle.listFactors(userId) : { passkeys: [], totp: false };
+    return { type: 'show_factor_review', passkeys: factors.passkeys, totp: factors.totp };
   }
 
   private async complete(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
@@ -333,7 +442,9 @@ export class SignInFlow {
     if (!ctx.currentSessionSecret || state.purpose === 'admin_sign_in') return null;
     const current = await this.deps.sessions.validate(ctx.currentSessionSecret);
     if (!current.valid || current.session.userId !== state.subject?.userId) return null;
-    return this.deps.sessions.reauthenticate(ctx.currentSessionSecret, state.factors);
+    const result = await this.deps.sessions.reauthenticate(ctx.currentSessionSecret, state.factors);
+    if (result && hasSecondFactor(state.factors)) await this.lifecycle?.onSecondFactorSignIn(result.session.userId, ctx).catch(() => undefined);
+    return result;
   }
 
   private async loginStep(state: InteractionState): Promise<InteractionStep> {

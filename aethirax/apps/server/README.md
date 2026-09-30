@@ -4,19 +4,21 @@
 
 > This README is being rewritten as part of the remediation (`docs/remediation/gap-report.md`). Sections that describe superseded behaviour are updated phase by phase.
 
-## Governing Architecture Decision
+## What this service is
 
-> This service is the internal session authority for first-party platform products only. All consuming products run under approved platform domains and validate sessions through private gRPC over mTLS. This service is NOT a public OAuth/OIDC authorization server and does not issue third-party access tokens. A future phase may add a full OIDC Provider; until then, no external client integrates directly.
+Aethirax is a minimal, standards-compliant **OpenID Connect Provider** for first-party products: Authorization Code + PKCE, discovery, JWKS, token (with refresh-token rotation), userinfo, revocation, introspection, RP-initiated and back-channel logout. It owns the SSO session, passwords, passkeys, TOTP, recovery codes and the account lifecycle. The hosted sign-in and account UI drives everything through the private Interaction API. The pre-OIDC direct-auth HTTP API and the legacy gRPC `auth.AuthService` keep working for existing consumers (deprecated, metered; decision D12). See `docs/remediation/gap-report.md` for status and `docs/integration-guide.md` (Phase 11) for integration.
 
-This is a deliberate commitment (Option A: Internal Platform Session Authority), not an accident of scope. It rules out building a half-finished general-purpose identity protocol. Concretely, this phase does **not** build: an OIDC provider, a JWKS endpoint, third-party client registration, or third-party token issuance.
+## Account recovery (Path B) weakens security by design
 
-## Scope-outs (explicitly deferred, not open-ended TODOs)
+Path B lets a user who lost **every** second factor and **every** recovery code regain their account with control of their e-mail addresses alone. It exists so that nobody is locked out permanently, and it deliberately lowers the bar an attacker must clear. The mitigations are:
 
-- **Full OIDC/OAuth authorization server** (third-party clients, JWKS, token issuance/introspection) — would be required only if/when this service starts serving external, non-platform clients.
-- **WebAuthn/passkeys ceremony** — schema is scaffolded (`user_mfa_factors.type = 'webauthn'`, `webauthn_credential`); this is the committed next security phase, the preferred phishing-resistant factor for this financial-adjacent platform.
-- **Audit hash chain** — append-only rows + DB-level immutability trigger + subject-map pseudonymization are sufficient for now; tamper-evident chaining is a future hardening step.
-- **HIBP breached-password rejection** — the password policy enforces length/Unicode/Argon2id rules now; breach-checking (HaveIBeenPwned k-anonymity lookup + local fallback blocklist) is deferred until the platform goes live to the public. The port/use-case shape (`IBreachChecker`, `PASSWORD_CHECK_TEMPORARILY_UNAVAILABLE`, `password_breach_check_unavailable` audit event) is already wired so enabling a real check later is additive.
-- **CI security gates and infra** (SAST, SCA/dependency scanning, secret scanning, image scanning, SBOM generation, Redis HA, DB backup/restore drills, k8s probes/resource limits, TLS termination) — required before this system is production-ready, but implemented at the pipeline/infrastructure layer, not in this codebase.
+- a waiting period (`RECOVERY_WAIT_DAYS`, default 5, range 3–7) before the request can complete;
+- notifications to the primary **and** recovery addresses at the start, halfway, and 24 hours before completion, each with a 12-digit cancellation code;
+- automatic cancellation as soon as the user signs in successfully with a second factor;
+- a freeze on e-mail, recovery-email and second-factor changes while a request is pending;
+- strict, separate rate limits, and `warning`/`critical` audit events for every step.
+
+Completion removes every second factor, signs out every session and app, and requires a new password of at least 15 characters. Accounts without a recovery address go to a support channel with manual identity verification instead.
 
 ## Features
 

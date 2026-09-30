@@ -40,4 +40,9 @@ export class PrismaRecoveryEmailRepository implements IRecoveryEmailRepository {
   async remove(userId: string): Promise<void> {
     await this.prisma.userRecoveryEmail.deleteMany({ where: { user_id: userId } });
   }
+
+  async findUserIdsByActiveEmail(email: string): Promise<string[]> {
+    const rows = await this.prisma.userRecoveryEmail.findMany({ where: { email: { equals: email, mode: 'insensitive' } }, select: { user_id: true }, take: 10 });
+    return rows.map((r) => r.user_id);
+  }
 }

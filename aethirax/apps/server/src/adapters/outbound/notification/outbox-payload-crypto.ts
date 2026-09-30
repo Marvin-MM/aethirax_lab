@@ -54,5 +54,12 @@ export async function decryptSensitiveOutboxPayload(
     if (!otp) throw new Error('Outbox OTP payload could not be decrypted');
     next['otp'] = otp;
   }
+  // Security-notification codes (§10.1–§10.3).
+  for (const [encryptedKey, plainKey] of [['reportCodeEncrypted', 'reportCode'], ['cancelCodeEncrypted', 'cancelCode'], ['revertCodeEncrypted', 'revertCode']] as const) {
+    if (!(encryptedKey in next)) continue;
+    const value = await decryptOutboxSecret(next[encryptedKey], keyLike);
+    if (!value) throw new Error('Outbox security code could not be decrypted');
+    next[plainKey] = value;
+  }
   return next;
 }

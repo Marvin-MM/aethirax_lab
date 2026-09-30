@@ -73,4 +73,9 @@ export class PrismaPasskeyRepository implements IPasskeyRepository {
     const result = await this.prisma.webAuthnCredential.updateMany({ where: { id, user_id: userId, revoked_at: null }, data: { revoked_at: at } });
     return result.count === 1;
   }
+
+  async revokeAll(userId: string, at: Date): Promise<number> {
+    const result = await this.prisma.webAuthnCredential.updateMany({ where: { user_id: userId, revoked_at: null }, data: { revoked_at: at } });
+    return result.count;
+  }
 }

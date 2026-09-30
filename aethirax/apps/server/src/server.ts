@@ -223,6 +223,7 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
     interactionTtlSeconds: env.INTERACTION_TTL_SECONDS,
     logout: container.oidc.logout,
     clients: container.oidc.clients,
+    lifecycle: { recovery: container.lifecycle.recovery, reports: container.lifecycle.reports },
     accountPortal: (authenticateCaller) => createAccountPortalApi({
       authenticateCaller,
       cookies: container.sessionCookies,
@@ -238,6 +239,7 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
       activateTotp: container.activateTotpUseCase,
       disableTotp: container.disableMfaUseCase,
       regenerateRecoveryCodes: container.regenerateRecoveryCodesUseCase,
+      deletion: container.lifecycle.deletion,
       audit: container.auditRepo,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }) as unknown as Elysia<any>,

@@ -43,6 +43,7 @@ import { assertSecondFactorRemovalAllowed } from '../../contexts/credential/doma
 import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
 import { assertLegacySecondStepPossible } from '../../contexts/credential/application/legacy-second-factor-guard.js';
 import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
+import type { ISensitiveChangeGuard } from '../../contexts/identity/ports/sensitive-change-guard.port.js';
 
 // ---------------------------------------------------------------------------
 // Setup TOTP
@@ -54,6 +55,7 @@ export class SetupTotpUseCase {
     private readonly totpService: ITotpService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
+    private readonly guard?: ISensitiveChangeGuard,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<{
@@ -64,6 +66,7 @@ export class SetupTotpUseCase {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+    await this.guard?.assertAllowed(user.id, 'second_factor');
 
     // Only one pending factor at a time.
     await this.mfaFactorRepo.expireAllPendingForUser(params.userId);
@@ -109,6 +112,7 @@ export class ActivateTotpUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
     private readonly notifier?: ISecurityNotifier,
+    private readonly guard?: ISensitiveChangeGuard,
   ) {}
 
   async execute(params: { userId: string; code: string; ipAddress: string; userAgent: string }): Promise<{
@@ -118,6 +122,7 @@ export class ActivateTotpUseCase {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+    await this.guard?.assertAllowed(user.id, 'second_factor');
     if (!factor || !factor.secretEncrypted) {
       throw new OtpError('No pending TOTP setup found. Please start setup again.', 'OTP_INVALID');
     }
@@ -180,12 +185,14 @@ export class DisableMfaUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly secondFactors: ISecondFactorInventory,
     private readonly notifier?: ISecurityNotifier,
+    private readonly guard?: ISensitiveChangeGuard,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<void> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+    await this.guard?.assertAllowed(user.id, 'second_factor');
 
     // §6.1: removing every TOTP authenticator leaves only passkeys. If none
     // remain and the password is shorter than 15 characters, the user must
@@ -237,12 +244,14 @@ export class RegenerateRecoveryCodesUseCase {
     private readonly recoveryCodeHasher: IOtpHasher,
     private readonly auditRepo: IAuditLogRepository,
     private readonly notifier?: ISecurityNotifier,
+    private readonly guard?: ISensitiveChangeGuard,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<{ recoveryCodes: string[] }> {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+    await this.guard?.assertAllowed(user.id, 'second_factor');
 
     const recoveryCodes = generateRecoveryCodes(RECOVERY_CODE_COUNT);
     await this.recoveryCodeRepo.deleteAllForUser(params.userId);

@@ -22,6 +22,8 @@ export const INTERACTION_STEP_TYPES = [
   'show_password_change',
   'show_restore_account',
   'show_logout_confirmation',
+  'show_factor_review',
+  'show_recovery',
   'redirect',
   'error',
 ] as const;
@@ -54,6 +56,14 @@ export type InteractionStep =
   | { type: 'show_password_change'; reason: 'credential_reset_required' | 'recovery' | 'policy' }
   | { type: 'show_restore_account'; hard_delete_after: string }
   | { type: 'show_logout_confirmation'; client_name: string | null }
+  | { type: 'show_factor_review'; passkeys: { id: string; device_name: string; synced: boolean }[]; totp: boolean }
+  | {
+      type: 'show_recovery';
+      stage: 'email' | 'verify_primary' | 'verify_recovery_email' | 'waiting' | 'support' | 'set_password';
+      masked_email: string | null;
+      masked_recovery_email: string | null;
+      available_at: string | null;
+    }
   | { type: 'redirect'; location: string }
   | { type: 'error'; code: string; message: string };
 
@@ -73,7 +83,7 @@ const csrf = z.string().min(20).max(256);
 const email = z.string().trim().email().max(320);
 
 export const startInteractionSchema = z.object({
-  purpose: z.enum(['sign_in', 'admin_sign_in']).default('sign_in'),
+  purpose: z.enum(['sign_in', 'admin_sign_in', 'recovery']).default('sign_in'),
   client_id: z.string().min(1).max(128).optional(),
   return_to: z.string().url().max(2048).optional(),
 });
@@ -161,3 +171,29 @@ export const passkeyRegistrationSchema = z.object({
   device_name: z.string().trim().max(100).optional(),
 });
 export type PasskeyRegistrationRequest = z.infer<typeof passkeyRegistrationSchema>;
+
+// ---------------------------------------------------------------------------
+// Account lifecycle (§10)
+// ---------------------------------------------------------------------------
+/** 12-digit codes are accepted with or without grouping spaces/dashes. */
+const securityCode = z.string().trim().min(12).max(20);
+
+export const newPasswordSchema = z.object({
+  csrf_token: csrf,
+  new_password: z.string().min(1).max(1024),
+});
+export type NewPasswordRequest = z.infer<typeof newPasswordSchema>;
+
+export const factorReviewSchema = z.object({
+  csrf_token: csrf,
+  remove_passkey_ids: z.array(z.string().uuid()).max(50).default([]),
+  remove_totp: z.boolean().default(false),
+});
+export type FactorReviewRequest = z.infer<typeof factorReviewSchema>;
+
+export const recoveryEmailSchema = z.object({ csrf_token: csrf, email });
+export type RecoveryEmailRequest = z.infer<typeof recoveryEmailSchema>;
+
+/** "This wasn't me", e-mail revert and recovery cancellation: address + 12-digit code. */
+export const securityCodeSchema = z.object({ email, code: securityCode });
+export type SecurityCodeRequest = z.infer<typeof securityCodeSchema>;

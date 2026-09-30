@@ -30,6 +30,7 @@ import { evaluateSignCount, normalizeDeviceName, toPasskeySummary, type PasskeyS
 import type { IPasskeyRepository, IWebAuthnChallengeStore, WebAuthnCeremony } from '../ports/passkey.ports.js';
 import type { ISecondFactorInventory } from '../ports/second-factor-inventory.port.js';
 import { assertSecondFactorRemovalAllowed } from '../domain/password-policy.js';
+import type { ISensitiveChangeGuard } from '../../identity/ports/sensitive-change-guard.port.js';
 import type { ISecurityNotifier } from '../../notification/ports/security-notifier.port.js';
 import type { IAuditLogRepository, IUserRepository } from '../../../ports/outbound/index.js';
 import { AuthError, NotFoundError } from '../../../shared/errors/index.js';
@@ -73,6 +74,8 @@ export class PasskeyService {
       notifier: ISecurityNotifier;
       audit: IAuditLogRepository;
       config: PasskeyConfig;
+      /** Blocks factor changes during a pending recovery (§10.1). */
+      guard?: ISensitiveChangeGuard;
     },
   ) {}
 
@@ -80,6 +83,7 @@ export class PasskeyService {
   // Registration
   // ---------------------------------------------------------------------------
   async registrationOptions(user: { id: string; email: string; displayName: string }, binding: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
+    await this.deps.guard?.assertAllowed(user.id, 'second_factor');
     const existing = await this.deps.passkeys.listActive(user.id);
     const options = await generateRegistrationOptions({
       rpName: this.deps.config.rpName,
@@ -104,6 +108,7 @@ export class PasskeyService {
     deviceName: string | null,
     meta: RequestMeta,
   ): Promise<PasskeySummary> {
+    await this.deps.guard?.assertAllowed(user.id, 'second_factor');
     const stored = await this.deps.challenges.take('register', binding);
     if (!stored || stored.userId !== user.id) throw new PasskeyVerificationError();
 
@@ -242,6 +247,7 @@ export class PasskeyService {
   async revoke(userId: string, id: string, meta: RequestMeta): Promise<void> {
     const user = await this.deps.users.findById(userId);
     if (!user) throw new NotFoundError('User');
+    await this.deps.guard?.assertAllowed(userId, 'second_factor');
     const passkey = await this.deps.passkeys.findActiveById(userId, id);
     if (!passkey) throw new NotFoundError('Passkey');
     const counts = await this.deps.inventory.count(userId);
@@ -262,6 +268,11 @@ export class PasskeyService {
     const eventId = crypto.randomUUID();
     void this.deps.audit.create({ id: eventId, userId, eventType: AuditEventType.PASSKEY_REMOVED, ipAddress: meta.ipAddress, userAgent: meta.userAgent, metadata: { passkeyId: id } });
     await this.deps.notifier.notify({ type: 'passkey_removed', userId, recipients: [user.email], occurredAt: new Date(), eventId, details: { ipAddress: meta.ipAddress, device: passkey.deviceName } });
+  }
+
+  /** Removes every passkey (Path B completion). */
+  revokeAll(userId: string): Promise<number> {
+    return this.deps.passkeys.revokeAll(userId, new Date());
   }
 
   private auditFailure(userId: string | null, meta: RequestMeta, reason: string): void {

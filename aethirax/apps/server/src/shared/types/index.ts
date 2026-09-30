@@ -111,6 +111,22 @@ export const AuditEventType = {
   PASSKEY_AUTHENTICATION_FAILED: 'passkey_authentication_failed',
   PASSKEY_COUNTER_ANOMALY: 'security.passkey_counter_anomaly',
   TOTP_REMOVED: 'totp_removed',
+  // --- Phase 6: account lifecycle ---
+  SECURITY_LOCKDOWN: 'security.lockdown',
+  SECURITY_REPORT_FAILED: 'security_report_failed',
+  EMAIL_CHANGE_REVERTED: 'security.email_change_reverted',
+  RECOVERY_REQUEST_STARTED: 'account_recovery_started',
+  RECOVERY_REQUEST_READY: 'account_recovery_ready',
+  RECOVERY_REQUEST_COMPLETED: 'security.account_recovery_completed',
+  RECOVERY_REQUEST_CANCELLED: 'account_recovery_cancelled',
+  RECOVERY_REQUEST_EXPIRED: 'account_recovery_expired',
+  RECOVERY_VERIFICATION_FAILED: 'account_recovery_verification_failed',
+  SENSITIVE_CHANGE_BLOCKED: 'sensitive_change_blocked',
+  CREDENTIAL_RESET_COMPLETED: 'credential_reset_completed',
+  ACCOUNT_DELETION_SCHEDULED: 'account_deletion_scheduled',
+  ACCOUNT_RESTORED: 'account_restored',
+  ACCOUNT_HARD_DELETED: 'account_hard_deleted',
+  PRODUCT_EVENT_EMITTED: 'product_event_emitted',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

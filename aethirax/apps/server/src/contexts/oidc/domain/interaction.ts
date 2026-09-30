@@ -12,7 +12,7 @@
  */
 import type { Acr, AuthenticationEvent } from '../../credential/domain/assurance.js';
 
-export type InteractionPurpose = 'sign_in' | 'authorize' | 'admin_sign_in' | 'logout';
+export type InteractionPurpose = 'sign_in' | 'authorize' | 'admin_sign_in' | 'logout' | 'recovery';
 
 /** Requirements the completed sign-in must satisfy (from acr_values / max_age / prompt). */
 export interface InteractionRequirements {
@@ -48,6 +48,23 @@ export interface InteractionState {
   sessionHandle: string | null;
   /** A verification code was already sent during this interaction. */
   emailCodeSent: boolean;
+  /** Forced credential reset progress (§10.2): e-mail re-verified, new password set. */
+  reset?: { codeSent: boolean; emailVerified: boolean; passwordSet: boolean };
+  /** Path B recovery progress (§10.1); purpose `recovery` only. */
+  recovery?: RecoveryInteractionData;
+}
+
+export type RecoveryStage = 'email' | 'verify_primary' | 'verify_recovery_email' | 'waiting' | 'support' | 'set_password';
+
+export interface RecoveryInteractionData {
+  stage: RecoveryStage;
+  /** Null when the address matched no eligible account (the flow looks identical). */
+  userId: string | null;
+  maskedEmail: string | null;
+  maskedRecoveryEmail: string | null;
+  availableAt: string | null;
+  /** Primary address re-verified in THIS interaction (required to complete). */
+  primaryVerified: boolean;
 }
 
 /** Everything proven for this interaction's subject: reused session evidence + fresh factors. */

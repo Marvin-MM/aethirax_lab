@@ -25,6 +25,10 @@ import {
   mfaSchema,
   passkeyAssertionSchema,
   passkeyLoginSchema,
+  newPasswordSchema,
+  factorReviewSchema,
+  recoveryEmailSchema,
+  securityCodeSchema,
   passwordLoginSchema,
   signupSchema,
   startInteractionSchema,
@@ -45,6 +49,8 @@ import type { FlowOutcome, RequestContext, SignInFlow } from '../../application/
 import type { InteractionState } from '../../domain/interaction.js';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { LogoutService } from '../../application/logout.service.js';
+import type { AccountRecoveryService } from '../../../recovery/application/account-recovery.service.js';
+import type { SecurityReportService } from '../../../recovery/application/security-report.service.js';
 import type { IClientRepository } from '../../ports/oidc.ports.js';
 
 export const TRUSTED_CLIENT_IP_HEADER = 'x-aethirax-client-ip';
@@ -60,6 +66,10 @@ export interface InteractionApiDeps {
   interactionTtlSeconds: number;
   logout: LogoutService;
   clients: IClientRepository;
+  lifecycle: {
+    recovery: AccountRecoveryService;
+    reports: SecurityReportService;
+  };
   /** Mounts the account portal routes; receives the caller authentication check. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   accountPortal?: (authenticateCaller: (request: Request) => void) => Elysia<any>;
@@ -152,6 +162,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
           returnTo: input.return_to ?? null,
         });
         setBindingCookie(ctx, secret, deps.interactionTtlSeconds);
+        if (state.purpose === 'recovery') return view(state, deps.lifecycle.recovery.view(state));
         const rc = await context(ctx);
         return respond(ctx, state, await signIn.advance(state, rc));
       })
@@ -162,6 +173,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
           const client = await deps.logout.clientFor(state);
           return view(state, { type: 'show_logout_confirmation', client_name: client ? (client.branding?.display_name ?? client.name) : null });
         }
+        if (state.purpose === 'recovery') return view(state, deps.lifecycle.recovery.view(state));
         const rc = await context(ctx);
         // Re-evaluates the flow (a step may have been completed elsewhere, e.g.
         // the e-mail verified in another tab) and completes it when possible.
@@ -201,6 +213,63 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         const input = parse(passkeyAssertionSchema, ctx.body);
         return withInteraction(ctx, passkeyAssertionSchema, (state, rc) =>
           signIn.passkeySecondFactor(state, input.response as unknown as AuthenticationResponseJSON, rc));
+      })
+      // ---- Account lifecycle (§10) ----
+      .post('/interactions/:id/restore', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.restoreAccount(state, rc));
+      })
+      .post('/interactions/:id/password', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(newPasswordSchema, ctx.body);
+        return withInteraction(ctx, newPasswordSchema, (state, rc) => signIn.setNewPassword(state, input.new_password, rc));
+      })
+      .post('/interactions/:id/factors/review', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(factorReviewSchema, ctx.body);
+        return withInteraction(ctx, factorReviewSchema, (state, rc) =>
+          signIn.reviewFactors(state, { removePasskeyIds: input.remove_passkey_ids, removeTotp: input.remove_totp }, rc));
+      })
+      .post('/interactions/:id/recovery/email', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(recoveryEmailSchema, ctx.body);
+        return withInteraction(ctx, recoveryEmailSchema, (state, rc) => deps.lifecycle.recovery.start(state, input.email, rc));
+      })
+      .post('/interactions/:id/recovery/verify', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(verifyCodeSchema, ctx.body);
+        return withInteraction(ctx, verifyCodeSchema, (state, rc) => deps.lifecycle.recovery.verifyPrimary(state, input.code, rc));
+      })
+      .post('/interactions/:id/recovery/verify-recovery-email', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(verifyCodeSchema, ctx.body);
+        return withInteraction(ctx, verifyCodeSchema, (state, rc) => deps.lifecycle.recovery.verifyRecoveryEmail(state, input.code, rc));
+      })
+      .post('/interactions/:id/recovery/complete', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(newPasswordSchema, ctx.body);
+        return withInteraction(ctx, newPasswordSchema, (state, rc) => deps.lifecycle.recovery.complete(state, input.new_password, rc));
+      })
+      // Code-based flows from notification e-mails (no interaction, no session).
+      .post('/security/report', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(securityCodeSchema, ctx.body);
+        await deps.lifecycle.reports.report(input.email, input.code, await context(ctx));
+        cookies.clearAll(ctx.set);
+        return { success: true };
+      })
+      .post('/security/email-revert', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(securityCodeSchema, ctx.body);
+        await deps.lifecycle.reports.revertEmailChange(input.email, input.code, await context(ctx));
+        cookies.clearAll(ctx.set);
+        return { success: true };
+      })
+      .post('/recovery/cancel', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(securityCodeSchema, ctx.body);
+        await deps.lifecycle.recovery.cancelWithCode(input.email, input.code, await context(ctx));
+        return { success: true };
       })
       .post('/interactions/:id/signup', ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;

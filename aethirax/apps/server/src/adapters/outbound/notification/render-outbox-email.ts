@@ -37,7 +37,11 @@ export function renderOutboxEmail(brandName: string, template: string, payload: 
         type,
         String(payload['occurredAt'] ?? ''),
         (payload['details'] ?? {}) as SecurityNotificationDetails,
-        typeof payload['reportCode'] === 'string' ? payload['reportCode'] : undefined,
+        {
+          ...(typeof payload['reportCode'] === 'string' && { reportCode: payload['reportCode'] }),
+          ...(typeof payload['cancelCode'] === 'string' && { cancelCode: payload['cancelCode'] }),
+          ...(typeof payload['revertCode'] === 'string' && { revertCode: payload['revertCode'] }),
+        },
       );
     }
     case 'generic': {

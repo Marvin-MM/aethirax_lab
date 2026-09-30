@@ -32,6 +32,12 @@ export type SessionRevocationReason =
 export interface SessionHooks {
   /** Called after sessions are revoked (Phase 4: revoke grants created under them + back-channel logout). */
   onSessionsRevoked?: (userId: string, handles: string[], reason: SessionRevocationReason) => Promise<void>;
+  /**
+   * Called after a sign-in created a session (Phase 6: new-device notices,
+   * auto-cancel of a pending recovery on a second-factor sign-in). Failures
+   * are the hook's own concern: they never fail the sign-in.
+   */
+  onSignedIn?: (session: SsoSession, meta: { ipAddress: string; userAgent: string; events: readonly AuthenticationEvent[] }) => Promise<void>;
 }
 
 export interface IDeviceParser {
@@ -99,8 +105,9 @@ export class SessionService {
     },
   ) {}
 
+  /** Merges hooks (each context installs its own). */
   setHooks(hooks: SessionHooks): void {
-    this.deps.hooks = hooks;
+    this.deps.hooks = { ...this.deps.hooks, ...hooks };
   }
 
   lifetimesFor(sessionClass: SessionClass): { idleSeconds: number; absoluteSeconds: number } {
@@ -143,7 +150,9 @@ export class SessionService {
         await this.revoke(previous.core.handle, 'rotation');
       }
     }
-    return { secret, session: new SsoSession(state) };
+    const session = new SsoSession(state);
+    await this.deps.hooks?.onSignedIn?.(session, { ipAddress: input.ipAddress, userAgent: input.userAgent, events: input.authEvents }).catch(() => undefined);
+    return { secret, session };
   }
 
   /** Resolves a cookie secret into a live session (the only authenticating lookup). */

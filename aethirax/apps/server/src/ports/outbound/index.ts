@@ -90,7 +90,10 @@ export interface IOAuthAccountRepository {
 // Verification Repository (Email + Phone)
 // ---------------------------------------------------------------------------
 /** Purposes an e-mailed 6-digit code can serve (verification/recovery only — never an authentication factor). */
-export type EmailVerificationType = 'email_verification' | 'password_reset' | 'email_change' | 'recovery_email';
+export type EmailVerificationType =
+  | 'email_verification' | 'password_reset' | 'email_change' | 'recovery_email'
+  // Phase 6: forced credential reset and Path B recovery.
+  | 'credential_reset' | 'account_recovery_primary' | 'account_recovery_secondary' | 'account_recovery_complete';
 
 export interface CreateEmailVerificationInput {
   id: string;

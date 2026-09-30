@@ -25,6 +25,9 @@ import type { RbacService } from '../services/rbac.service.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
 import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js';
+import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
+import type { ISensitiveChangeGuard } from '../../contexts/identity/ports/sensitive-change-guard.port.js';
+import { maskEmail } from '../../contexts/notification/domain/security-notification.js';
 
 // ---------------------------------------------------------------------------
 // Get Profile
@@ -158,6 +161,8 @@ export class RequestEmailChangeUseCase {
     private readonly verificationRepo: IVerificationRepository,
     private readonly emailSender: IEmailSender,
     private readonly otpHasher: IOtpHasher,
+    private readonly notifier?: ISecurityNotifier,
+    private readonly guard?: ISensitiveChangeGuard,
   ) {}
 
   async execute(params: {
@@ -170,6 +175,7 @@ export class RequestEmailChangeUseCase {
     const user = await this.userRepo.findById(params.userId);
     if (!user) throw new NotFoundError('User');
     assertPasswordUpgradeNotBlocking(user);
+    await this.guard?.assertAllowed(user.id, 'email');
 
     if (!user.passwordHash) {
       throw new AuthError(
@@ -210,15 +216,18 @@ export class RequestEmailChangeUseCase {
     // OTP goes to the NEW address (proves ownership); the OLD address is
     // notified so the real owner can react if they didn't request this.
     await this.emailSender.sendVerificationOtp(newEmail.value, otp, params.ipAddress);
-    await this.emailSender.send({
-      to: user.email,
-      subject: 'Email change requested on your account',
-      html: `<p>A request was made to change the email on your account to ${newEmail.value}. If this wasn't you, please secure your account immediately.</p>`,
-      text: `A request was made to change the email on your account to ${newEmail.value}. If this wasn't you, please secure your account immediately.`,
+    const eventId = crypto.randomUUID();
+    await this.notifier?.notify({
+      type: 'email_change_requested',
+      userId: user.id,
+      recipients: [user.email],
+      occurredAt: new Date(),
+      eventId,
+      details: { ipAddress: params.ipAddress, maskedAddress: maskEmail(newEmail.value) },
     });
 
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.EMAIL_CHANGE_REQUESTED,
       ipAddress: params.ipAddress,
@@ -242,6 +251,7 @@ export class CompleteEmailChangeUseCase {
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
     private readonly sessions: SessionService,
+    private readonly onEmailChanged?: (user: { id: string }, oldEmail: string, newEmail: string, meta: { ipAddress: string; userAgent: string }) => Promise<void>,
   ) {}
 
   async execute(params: {
@@ -312,6 +322,8 @@ export class CompleteEmailChangeUseCase {
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    // §10.3: the OLD address gets a 7-day revert code; the audit subject map follows.
+    await this.onEmailChanged?.(user, user.email, pendingEmail, { ipAddress: params.ipAddress, userAgent: params.userAgent });
 
     return toRotatedSession(rotated.secret, rotated.session);
   }

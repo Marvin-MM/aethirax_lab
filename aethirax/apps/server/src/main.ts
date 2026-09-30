@@ -76,6 +76,13 @@ async function bootstrap() {
   }, 15 * 60 * 1000);
   keyRetirementTimer.unref();
 
+  // Account lifecycle (§10): recovery notices/readiness/expiry, hard deletes,
+  // retention purges. Every step is idempotent, so replicas may overlap.
+  const lifecycleTimer = setInterval(() => {
+    void container.lifecycle.runMaintenance();
+  }, 5 * 60 * 1000);
+  lifecycleTimer.unref();
+
   // Start background jobs
   const prisma = getPrismaClient();
   const outboxPayloadKeyRing = resolveKeyRing({

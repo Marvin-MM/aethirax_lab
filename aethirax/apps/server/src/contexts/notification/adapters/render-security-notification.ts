@@ -3,7 +3,7 @@
  * that perform actions (a user who did not recognise the activity is told
  * where to go, not given a one-click button).
  */
-import { escapeHtml } from '../../../adapters/outbound/notification/email-templates/index.js';
+import { escapeHtml } from '../../../shared/utils/html.js';
 import type { SecurityNotificationDetails, SecurityNotificationType } from '../domain/security-notification.js';
 
 interface Copy {
@@ -35,6 +35,9 @@ const COPY: Record<SecurityNotificationType, Copy> = {
   refresh_token_reuse: { subject: 'Suspicious sign-in activity blocked', lines: (d) => [`A stolen or replayed sign-in token was detected${d.clientName ? ` for ${d.clientName}` : ''}. That sign-in was revoked.`] },
   new_app_authorized: { subject: 'New app signed in with your account', lines: (d) => [`${d.clientName ?? 'An application'} was authorized to use your account for the first time.`] },
   signup_attempt_existing_account: { subject: 'Sign-up attempt with your e-mail', lines: () => ['Someone tried to create an account with this e-mail address. You already have an account; no new account was created.'] },
+  security_lockdown: { subject: 'Your account was locked down', lines: () => ['You reported activity you did not recognise. Every session and connected app was signed out.', 'Next time you sign in you will set a new password and review your second factors.'] },
+  email_change_reverted: { subject: 'E-mail change reverted', lines: () => ['A recent e-mail address change on your account was reverted. Every session and connected app was signed out.', 'Next time you sign in you will set a new password.'] },
+  account_restored: { subject: 'Account deletion cancelled', lines: () => ['Your account was restored and is no longer scheduled for deletion.'] },
 };
 
 export function renderSecurityNotification(
@@ -42,10 +45,13 @@ export function renderSecurityNotification(
   type: SecurityNotificationType,
   occurredAt: string,
   details: SecurityNotificationDetails,
-  reportCode?: string,
+  codes: { reportCode?: string; cancelCode?: string; revertCode?: string } = {},
 ): { subject: string; html: string; text: string } {
+  const { reportCode } = codes;
   const copy = COPY[type];
   const lines = copy.lines(details);
+  if (codes.cancelCode) lines.push(`To cancel this recovery request, go to the account recovery page and enter this cancellation code: ${codes.cancelCode}`);
+  if (codes.revertCode) lines.push(`If you did not make this change, go to the account security page and choose "Undo e-mail change", then enter this code (valid for 7 days): ${codes.revertCode}`);
   const facts: string[] = [`Time: ${occurredAt}`];
   if (details.ipAddress) facts.push(`IP address: ${details.ipAddress}`);
   if (details.device) facts.push(`Device: ${details.device}`);

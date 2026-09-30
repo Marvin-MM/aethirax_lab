@@ -184,14 +184,17 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | §9.4 tests (software authenticator: UV required vs preferred, wrong origin / RP ID, challenge reuse, counter, enumeration safety) | present | `tests/helpers/soft-authenticator.ts`, `tests/integration/phase5-passkeys.test.ts`, `tests/unit/contexts/passkey-domain.test.ts` |
 
 ### 2.6 Phase 6: account lifecycle (§10)
-| Requirement | Status |
-|---|---|
-| Path A recovery (6-digit email code reset) | present |
-| Path B recovery with waiting period, notifications, cancel code, auto-cancel, blocked changes | missing |
-| "This wasn't me" with 12-digit report codes | missing |
-| Email change revert window (`email_change_history`) | missing |
-| Soft delete / restore / hard delete; FK-free audit and terms user IDs | missing |
-| Complete security notification set (§10.5) | partial (email-change notice only) |
+| Requirement | Status | Where |
+|---|---|---|
+| Path A recovery (6-digit e-mail code reset) | present | `password.use-cases.ts` (unchanged) |
+| Path B: `account_recovery_requests`; primary + recovery-address codes; support channel without a recovery address; waiting period (`RECOVERY_WAIT_DAYS` 3–7, default 5); notices at start / halfway / T-24 h to both addresses with 12-digit cancellation codes; auto-cancel on a second-factor sign-in; e-mail / recovery-email / second-factor changes blocked; completion wipes factors and codes, revokes sessions and grants, requires a 15+ password, signs in at AAL1 and prompts enrolment; strict separate rate limits; warning/critical audit | present | `contexts/recovery/application/account-recovery.service.ts`, `recovery-aware-change-guard.ts`, `domain/recovery-request.ts`, Interaction API `/interactions/:id/recovery/*`, `/recovery/cancel` |
+| "This wasn't me": 12-digit report code (keyed HMAC + kid, 7 days, single use, rate-limited, grouped) in every notification; lockdown revokes every session and grant, sets `credential_reset_required`, cancels pending e-mail change and recovery, records `security_reports`, critical audit, `user.security_lockdown` | present | `security-code.service.ts`, `security-report.service.ts`, `account-lockdown.service.ts`, Interaction API `/security/report` |
+| Next sign-in after a lockdown: e-mail re-verified, new password, second-factor review before anything completes | present | `SignInFlow.credentialResetStep`, `/interactions/:id/password`, `/interactions/:id/factors/review` |
+| E-mail change revert window: `email_change_history`, 12-digit revert code to the old address (7 days), revert restores + revokes + forces reset, purge after the window | present | `SecurityReportService.recordEmailChange/revertEmailChange`, Interaction API `/security/email-revert`, maintenance job |
+| Deletion: step-up soft delete (+30 d), sessions and grants revoked, `user.deletion_scheduled`; restore via hosted sign-in (credentials + second factor); idempotent hard delete keeping FK-free audit / terms / security reports, subject map pseudonymised, `user.deleted`, address reusable | present | `account-deletion.service.ts`, `prisma-user-lifecycle.repository.ts`, portal `POST /account/delete`, `/interactions/:id/restore` |
+| Complete security notification set (§10.5), each with a report code, no secrets, no action links | present | `OutboxSecurityNotifier`, `render-security-notification.ts`, `NewSignInDetector` (new device/country), password/e-mail/sessions/recovery/deletion triggers |
+| Product events (`user.security_lockdown`, `user.deletion_scheduled`, `user.deleted`, …) | partial | `IProductEventPublisher`; interim audit-log publisher until the Phase 8 webhook fan-out |
+| §10.6 tests (Path B incl. auto-cancel and blocked changes, lockdown + forced reset, revert, soft/restore/hard delete, one notification per trigger) | present | `tests/integration/phase6-lifecycle.test.ts`, `tests/unit/contexts/recovery-domain.test.ts` |
 
 ### 2.7 Phases 7–11
 | Area | Status |
@@ -227,7 +230,7 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 | R14 | Medium | Logger redaction misses several secret-carrying keys | §2 operating rules | **Fixed in Phase 1** |
 | R15 | Medium | Legacy shared-domain cookie (`COOKIE_DOMAIN`) remains necessary for existing consumers | D11/§7.3 vs D12 | Keep for the legacy direct-auth API only (flagged, metered, deprecated); hosted flows use `__Host-` cookies |
 | R16 | Low | Pre-auth MFA token bound only to the user | §5 | **Fixed in Phase 1** |
-| R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | Phase 6 (full notification set with report codes) |
+| R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | **Fixed in Phase 6** (full notification set with report codes; phone change stays on the legacy API) |
 | R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
 | R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
@@ -245,7 +248,7 @@ The user confirmed that no production users exist. The migration history was the
 | 3 | none (Redis-only session model; keys `sess:{sha256}`, `sess_h:{handle}`) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
 | 4 | `20260930010000_p4_oidc_provider`: OAuth client registry, grants, refresh tokens, signing keys; `email_outbox` renamed in place to `outbox_events` (`kind`, `event_id`, `dead_letter`) | none |
 | 5 | `20260930020000_p5_passkeys`: `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` and the `webauthn` factor type (scaffold rows, which could never hold a usable credential, are deleted first) | none |
-| 6 | `account_recovery_requests`, `security_reports`, `security_report_codes`, `email_change_history` | none |
+| 6 | `20260930030000_p6_account_lifecycle`: `security_codes` (report / recovery-cancel), `security_reports` (FK-free), `account_recovery_requests`, `email_change_history`, `user_known_devices`; verification types for credential reset and Path B | none |
 | 8 | `webhook_subscriptions`, `webhook_deliveries` (the outbox was generalised in Phase 4) | none |
 | 10 | `idempotency_keys`, `kill_switches`, audit `seq`/`prev_hash`/`entry_hash` | none |
 
@@ -260,6 +263,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 6 | Account lifecycle: report codes in every security notification, "this wasn't me" lockdown with forced credential reset (e-mail re-verification, new password, factor review), e-mail change revert window, Path B recovery with scheduler (notices, readiness, expiry) and change freeze, soft/restore/hard deletion, new-device notices, lifecycle maintenance job. Legacy contract notes: the e-mail-change notice to the old address is now a security notification (masked new address, report code); legacy login/social login return `403 ACCOUNT_DELETION_SCHEDULED` for accounts scheduled for deletion; TOTP / recovery-code / e-mail changes return `409 ACCOUNT_RECOVERY_PENDING` during a Path B wait |
 | 2026-09-30 | 5 | Passkeys: registration, usernameless login, second factor, UV step-up, counter policy, management in the account portal (`/internal/interaction/v1/account/*`: security view, step-up, passkeys, TOTP with server-rendered QR, recovery codes). TOTP added/removed and recovery-code regeneration now send security notifications. Legacy contract note: a passkey-only account gets `403 PASSKEY_SIGN_IN_REQUIRED` from the legacy password login, legacy social login and legacy step-up (it could otherwise be downgraded to password-only); disabling TOTP keeps recovery codes while passkeys remain |
 | 2026-09-30 | 4 | OIDC provider on `jose` (ADR 0005): discovery, JWKS, authorize, token (code + refresh rotation/grace/reuse), userinfo, introspection, revocation, RP-initiated logout with hosted confirmation, back-channel logout tokens via the generalised outbox, signing-key lifecycle, client registration + dev seed. SSO session revocation now cascades to OIDC grants. A same-user re-authentication (step-up, prompt=login, max_age) keeps the session handle and rotates the cookie secret. No legacy contract changes |
 | 2026-09-30 | 3 | Session v2 (secret/handle split, classes, `__Host-` Lax cookies, device/geo, rotation, legacy record migration), interactions bound to the browser, private Interaction API with the hosted sign-in state machine, shared PasswordAuthenticator/SecondFactorVerifier, legacy API deprecation headers + usage metering + `LEGACY_DIRECT_AUTH_API_ENABLED`. Legacy contract notes: `GET /sessions` now returns public handles and masked IPs; legacy session cookies are browser-session cookies unless "remember me" |

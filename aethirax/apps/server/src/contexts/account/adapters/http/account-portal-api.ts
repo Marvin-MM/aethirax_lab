@@ -35,6 +35,7 @@ import type {
 } from '../../../../application/use-cases/mfa.use-cases.js';
 import type { IAuditLogRepository, IRecoveryCodeRepository, IUserRepository } from '../../../../ports/outbound/index.js';
 import type { User } from '../../../../domain/entities/index.js';
+import type { AccountDeletionService } from '../../../recovery/application/account-deletion.service.js';
 import { generateCsrfToken, verifyCsrfToken } from '../../../../shared/crypto/csrf-signer.js';
 import type { KeyLike } from '../../../../shared/crypto/key-ring.js';
 import { CsrfError, StepUpRequiredError, UnauthorizedError, ValidationError } from '../../../../shared/errors/index.js';
@@ -61,6 +62,7 @@ export interface AccountPortalDeps {
   activateTotp: ActivateTotpUseCase;
   disableTotp: DisableMfaUseCase;
   regenerateRecoveryCodes: RegenerateRecoveryCodesUseCase;
+  deletion: AccountDeletionService;
   audit: IAuditLogRepository;
 }
 
@@ -258,6 +260,15 @@ export function createAccountPortalApi(deps: AccountPortalDeps) {
         requireFreshStepUp(p);
         await deps.disableTotp.execute({ userId: p.user.id, ...p.meta });
         return securityView(p);
+      })
+
+      // ---- Account deletion (§10.4): step-up, soft delete, signed out everywhere ----
+      .post('/delete', async ({ request, body, params, set }) => {
+        const { p } = await mutation({ request, body, params } as Ctx, csrfOnlySchema);
+        requireFreshStepUp(p);
+        const hardDeleteAfter = await deps.deletion.schedule(p.user.id, p.meta);
+        deps.cookies.clearAll(set as { headers: Record<string, unknown> });
+        return { deletion_scheduled: true, hard_delete_after: hardDeleteAfter.toISOString() };
       })
 
       // ---- Recovery codes (shown once) ----
