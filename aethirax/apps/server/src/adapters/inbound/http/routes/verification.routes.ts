@@ -8,6 +8,8 @@ import { requireAuth } from '../middleware/session.middleware.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { SendEmailVerificationUseCase, ConfirmEmailVerificationUseCase } from '../../../../application/use-cases/email-verification.use-cases.js';
 import type { SendPhoneVerificationUseCase, ConfirmPhoneVerificationUseCase } from '../../../../application/use-cases/phone-verification.use-cases.js';
+import { idempotent, requestHash } from '../../../../contexts/platform/application/idempotent.js';
+import type { IIdempotencyStore } from '../../../../contexts/platform/ports/idempotency.port.js';
 
 interface VerificationRoutesDeps {
   sendEmailVerification: SendEmailVerificationUseCase;
@@ -15,6 +17,8 @@ interface VerificationRoutesDeps {
   sendPhoneVerification: SendPhoneVerificationUseCase;
   confirmPhoneVerification: ConfirmPhoneVerificationUseCase;
   isTrustedProxy: (ip: string) => boolean;
+  /** §14.3: `Idempotency-Key` honoured on OTP sends. */
+  idempotency?: IIdempotencyStore;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,14 +32,15 @@ export function createVerificationRoutes(deps: VerificationRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
 
-      await deps.sendEmailVerification.execute({
-        userId: authCtx.userId,
-        email: authCtx.email,
-        ipAddress: ip,
-        userAgent,
-      });
-
-      return successResponse({ message: 'Verification email sent. Check your inbox.' });
+      const run = async () => {
+        await deps.sendEmailVerification.execute({ userId: authCtx.userId, email: authCtx.email, ipAddress: ip, userAgent });
+        return { status: 200, body: successResponse({ message: 'Verification email sent. Check your inbox.' }) };
+      };
+      const key = request.headers.get('idempotency-key');
+      const result = deps.idempotency
+        ? await idempotent(deps.idempotency, { scope: `http:verify-email-send:${authCtx.userId}`, key, hash: requestHash({}) }, run)
+        : await run();
+      return result.body;
     })
 
     .post('/verify-email/confirm', async (ctx) => {
@@ -62,14 +67,20 @@ export function createVerificationRoutes(deps: VerificationRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
 
-      await deps.sendPhoneVerification.execute({
-        userId: authCtx.userId,
-        ...(parsed.phone_number !== undefined && { phoneNumber: parsed.phone_number }),
-        ipAddress: ip,
-        userAgent,
-      });
-
-      return successResponse({ message: 'Verification SMS sent to your phone number.' });
+      const run = async () => {
+        await deps.sendPhoneVerification.execute({
+          userId: authCtx.userId,
+          ...(parsed.phone_number !== undefined && { phoneNumber: parsed.phone_number }),
+          ipAddress: ip,
+          userAgent,
+        });
+        return { status: 200, body: successResponse({ message: 'Verification SMS sent to your phone number.' }) };
+      };
+      const key = request.headers.get('idempotency-key');
+      const result = deps.idempotency
+        ? await idempotent(deps.idempotency, { scope: `http:verify-phone-send:${authCtx.userId}`, key, hash: requestHash(parsed) }, run)
+        : await run();
+      return result.body;
     })
 
     .post('/verify-phone/confirm', async (ctx) => {

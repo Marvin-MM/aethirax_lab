@@ -29,7 +29,6 @@ import type {
   IRefreshGraceCache,
   IRefreshTokenRepository,
 } from '../ports/oidc.ports.js';
-import type { ClientAuthenticator } from './client-authenticator.js';
 import { OAuthError } from './client-authenticator.js';
 import type { GrantRevocationService } from './grant-revocation.service.js';
 import { randomToken, sha256, type TokenContext, type TokenIssuer, type TokenSubject } from './token-issuer.js';
@@ -60,7 +59,6 @@ const invalidGrant = (description = 'The grant is invalid, expired or revoked.')
 export class TokenService {
   constructor(
     private readonly deps: {
-      authenticator: ClientAuthenticator;
       clients: IClientRepository;
       users: IUserRepository;
       grants: IGrantRepository;
@@ -75,8 +73,8 @@ export class TokenService {
     },
   ) {}
 
-  async handle(authorization: string | null, form: URLSearchParams, now: Date = new Date()): Promise<TokenResponse> {
-    const client = await this.deps.authenticator.authenticate(authorization, form, now);
+  /** Token request for a client the endpoint already authenticated (ClientAuthenticator). */
+  async handle(client: OAuthClient, form: URLSearchParams, now: Date = new Date()): Promise<TokenResponse> {
     const grantType = form.get('grant_type');
     if (grantType === 'authorization_code') return this.redeemCode(client, form, now);
     if (grantType === 'refresh_token') return this.refresh(client, form, now);

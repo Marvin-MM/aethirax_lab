@@ -14,12 +14,16 @@ import type { SessionCookies } from '../../../../contexts/session/adapters/http/
 import { requireStepUp } from '../middleware/step-up.middleware.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { RequestPasswordResetUseCase, ConfirmPasswordResetUseCase, ChangePasswordUseCase } from '../../../../application/use-cases/password.use-cases.js';
+import { idempotent, requestHash } from '../../../../contexts/platform/application/idempotent.js';
+import type { IIdempotencyStore } from '../../../../contexts/platform/ports/idempotency.port.js';
 
 interface PasswordRoutesDeps {
   requestPasswordReset: RequestPasswordResetUseCase;
   confirmPasswordReset: ConfirmPasswordResetUseCase;
   changePassword: ChangePasswordUseCase;
   isTrustedProxy: (ip: string) => boolean;
+  /** §14.3: `Idempotency-Key` honoured on password reset requests. */
+  idempotency?: IIdempotencyStore;
   cookies: SessionCookies;
 }
 
@@ -34,13 +38,16 @@ export function createPasswordRoutes(deps: PasswordRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
 
-      await deps.requestPasswordReset.execute({
-        email: parsed.email,
-        ipAddress: ip,
-        userAgent,
-      });
-
-      return successResponse({ message: 'If an account exists with this email, a reset code has been sent.' });
+      const run = async () => {
+        await deps.requestPasswordReset.execute({ email: parsed.email, ipAddress: ip, userAgent });
+        return { status: 200, body: successResponse({ message: 'If an account exists with this email, a reset code has been sent.' }) };
+      };
+      const key = request.headers.get('idempotency-key');
+      // Unauthenticated: the key is scoped to the address (and hashed with the body).
+      const result = deps.idempotency
+        ? await idempotent(deps.idempotency, { scope: `http:password-reset-request:${requestHash(parsed.email.toLowerCase()).slice(0, 32)}`, key, hash: requestHash(parsed) }, run)
+        : await run();
+      return result.body;
     })
 
     .post('/password-reset/confirm', async (ctx) => {

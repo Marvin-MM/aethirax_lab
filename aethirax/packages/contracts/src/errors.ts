@@ -60,6 +60,11 @@ export const ERROR_CODES = [
   'ACCOUNT_DELETION_SCHEDULED',
   'ACCOUNT_RECOVERY_PENDING',
   'SECURITY_CODE_INVALID',
+  // Phase 10+: platform
+  'IDEMPOTENCY_KEY_REUSED',
+  'IDEMPOTENCY_KEY_IN_PROGRESS',
+  'CHALLENGE_REQUIRED',
+  'CHALLENGE_FAILED',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

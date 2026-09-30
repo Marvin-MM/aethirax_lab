@@ -285,6 +285,13 @@ const envSchema = z.object({
   // §11.1: Account API, per user and per client, per minute.
   RATE_LIMIT_ACCOUNT_API_USER_MAX: z.coerce.number().int().positive().default(60),
   RATE_LIMIT_ACCOUNT_API_CLIENT_MAX: z.coerce.number().int().positive().default(600),
+  // §14.2 endpoint classes (sliding window, per minute).
+  RATE_LIMIT_OAUTH_TOKEN_IP_MAX: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_OAUTH_TOKEN_CLIENT_MAX: z.coerce.number().int().positive().default(600),
+  RATE_LIMIT_OAUTH_INTROSPECT_CLIENT_MAX: z.coerce.number().int().positive().default(1200),
+  RATE_LIMIT_INTERACTION_IP_MAX: z.coerce.number().int().positive().default(120),
+  // §14.9: add `preload` to HSTS once the production domain is ready for the preload list.
+  HSTS_PRELOAD: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   // §12: outbound webhooks and back-channel logout.
   // Development only: allows http:// and private/loopback targets. Refused in production.
   WEBHOOK_ALLOW_PRIVATE_TARGETS: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),

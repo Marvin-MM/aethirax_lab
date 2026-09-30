@@ -79,7 +79,7 @@ import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/red
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
 import { wireEvents, type EventServices } from './wiring/events.js';
-import { CacheIdempotencyStore } from '../contexts/platform/application/cache-idempotency.store.js';
+import { PrismaIdempotencyStore } from '../contexts/platform/adapters/persistence/prisma-idempotency.store.js';
 import type { IIdempotencyStore } from '../contexts/platform/ports/idempotency.port.js';
 import { AccountApiService } from '../contexts/account/application/account-api.service.js';
 import { PrismaAccountActivityRepository } from '../contexts/account/adapters/persistence/prisma-account-activity.repository.js';
@@ -329,6 +329,9 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
 
 
   // --- Rate limit config ---
+  // §14.3: Idempotency-Key records (HTTP and gRPC mutations).
+  const idempotencyStore = new PrismaIdempotencyStore(prisma);
+
   const rateLimitConfig = {
     loginRateMax: env.RATE_LIMIT_LOGIN_MAX,
     loginRateWindowMs: env.RATE_LIMIT_LOGIN_WINDOW_MS,
@@ -600,6 +603,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     lifecycle,
     accountApiService,
     events,
-    idempotencyStore: new CacheIdempotencyStore(cacheStore),
+    idempotencyStore,
   };
 }

@@ -890,3 +890,22 @@ model WebhookDelivery {
   @@index([status, created_at])
   @@map("webhook_deliveries")
 }
+
+// ---------------------------------------------------------------------------
+// Phase 10: platform hardening (§14)
+// ---------------------------------------------------------------------------
+/// Idempotency-Key records (§14.3): same key + same request → the stored
+/// response; same key + different request → 409.
+model IdempotencyKey {
+  scope             String    @db.VarChar(200)
+  key               String    @db.VarChar(128)
+  request_hash      String    @db.VarChar(64)
+  /// Null while the first request is still in flight.
+  response_snapshot Json?
+  created_at        DateTime  @default(now()) @db.Timestamptz
+  expires_at        DateTime  @db.Timestamptz
+
+  @@id([scope, key])
+  @@index([expires_at])
+  @@map("idempotency_keys")
+}

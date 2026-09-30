@@ -123,7 +123,7 @@ export function wireOidc(params: {
   });
 
   const tokens = new TokenService({
-    authenticator, clients, users, grants, refreshTokens, codes, graceCache, issuer: tokenIssuer, revocation, notifier, audit,
+    clients, users, grants, refreshTokens, codes, graceCache, issuer: tokenIssuer, revocation, notifier, audit,
     config: {
       refreshGraceSeconds: env.REFRESH_GRACE_SECONDS,
       redeemedCodeMemorySeconds: 3600,

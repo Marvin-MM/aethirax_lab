@@ -80,6 +80,7 @@ async function bootstrap() {
   // retention purges. Every step is idempotent, so replicas may overlap.
   const lifecycleTimer = setInterval(() => {
     void container.lifecycle.runMaintenance();
+    container.idempotencyStore.purgeExpired().catch((err: unknown) => logger.error({ err }, '[Platform] idempotency purge failed'));
   }, 5 * 60 * 1000);
   lifecycleTimer.unref();
 

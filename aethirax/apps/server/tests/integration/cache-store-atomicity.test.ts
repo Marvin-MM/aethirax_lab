@@ -13,7 +13,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import Redis from 'ioredis';
-import { RedisCacheStore } from '../../src/adapters/outbound/cache/redis-cache.js';
+import { RedisCacheStore, RedisRateLimiter } from '../../src/adapters/outbound/cache/redis-cache.js';
 
 describe('RedisCacheStore.setIfGreater', () => {
   let redis: Redis;
@@ -64,5 +64,52 @@ describe('RedisCacheStore.setIfGreater', () => {
     const ttl = await redis.ttl(key);
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(60);
+  });
+});
+
+describe('RedisRateLimiter (sliding window, §14.2)', () => {
+  let redis: Redis;
+  let limiter: RedisRateLimiter;
+
+  beforeAll(() => {
+    redis = new Redis(process.env['REDIS_URL'] ?? 'redis://localhost:6379', { maxRetriesPerRequest: 1, keyPrefix: 'aethirax:' });
+    limiter = new RedisRateLimiter(redis);
+  });
+
+  afterAll(() => {
+    redis.disconnect();
+  });
+
+  test('allows exactly `max` requests under concurrency, then refuses', async () => {
+    const key = `test:sliding:${crypto.randomUUID()}`;
+    const results = await Promise.all(Array.from({ length: 20 }, () => limiter.check(key, 7, 60_000)));
+    expect(results.filter((r) => r.allowed)).toHaveLength(7);
+    expect((await limiter.check(key, 7, 60_000)).allowed).toBe(false);
+  });
+
+  test('the previous window keeps counting, weighted by its remaining overlap', async () => {
+    const key = `test:sliding:${crypto.randomUUID()}`;
+    const windowMs = 1000;
+    const index = 1_000_000;
+    // 25% into the current window: 75% of the previous window still counts.
+    const clocked = new RedisRateLimiter(redis, () => index * windowMs + 250);
+    await redis.set(`rate:${key}:${index - 1}`, '8', 'PX', 60_000);
+    // Estimate starts at 8 × 0.75 = 6, so exactly 4 more fit under a max of 10.
+    const results = [];
+    for (let i = 0; i < 6; i++) results.push((await clocked.check(key, 10, windowMs)).allowed);
+    expect(results).toEqual([true, true, true, true, false, false]);
+    // Refused requests do not extend the block.
+    expect(await redis.get(`rate:${key}:${index}`)).toBe('4');
+    // Later in the window the previous window weighs less: room again.
+    const later = new RedisRateLimiter(redis, () => index * windowMs + 900);
+    expect((await later.check(key, 10, windowMs)).allowed).toBe(true);
+  });
+
+  test('reset clears the key', async () => {
+    const key = `test:sliding:${crypto.randomUUID()}`;
+    for (let i = 0; i < 3; i++) await limiter.check(key, 3, 60_000);
+    expect((await limiter.check(key, 3, 60_000)).allowed).toBe(false);
+    await limiter.reset(key);
+    expect((await limiter.check(key, 3, 60_000)).allowed).toBe(true);
   });
 });

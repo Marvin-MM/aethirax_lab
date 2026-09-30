@@ -38,7 +38,10 @@ import {
 } from '@aethirax/contracts';
 import { activeVerificationKeys, type KeyLike } from '../../../../shared/crypto/key-ring.js';
 import { constantTimeEquals } from '../../../../shared/crypto/hash.js';
-import { UnauthorizedError, ValidationError } from '../../../../shared/errors/index.js';
+import { RateLimitError, UnauthorizedError, ValidationError } from '../../../../shared/errors/index.js';
+import type { IRateLimiter } from '../../../../ports/outbound/index.js';
+import { idempotent, requestHash } from '../../../platform/application/idempotent.js';
+import type { IIdempotencyStore } from '../../../platform/ports/idempotency.port.js';
 import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
 import { parseCookieHeader } from '../../../../shared/http/cookies.js';
 import { createErrorHandlerPlugin, createRequestIdPlugin } from '../../../../adapters/inbound/http/middleware/error-handler.js';
@@ -70,6 +73,11 @@ export interface InteractionApiDeps {
     recovery: AccountRecoveryService;
     reports: SecurityReportService;
   };
+  /** §14.2: per end-user IP (the trusted forwarded header). */
+  rateLimiter: IRateLimiter;
+  perIpPerMinute: number;
+  /** §14.3: `Idempotency-Key` honoured on recovery start. */
+  idempotency: IIdempotencyStore;
   /** Mounts the account portal routes; receives the caller authentication check. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   accountPortal?: (authenticateCaller: (request: Request) => void) => Elysia<any>;
@@ -149,8 +157,11 @@ export function createInteractionApi(deps: InteractionApiDeps) {
   return new Elysia({ name: 'interaction-api' })
     .use(createRequestIdPlugin())
     .use(createErrorHandlerPlugin())
-    .onBeforeHandle(({ request }) => {
+    .onBeforeHandle(async ({ request }) => {
       authenticate(request);
+      const ip = request.headers.get(TRUSTED_CLIENT_IP_HEADER)?.trim() || 'unknown';
+      const result = await deps.rateLimiter.check(`interaction:ip:${ip}`, deps.perIpPerMinute, 60_000);
+      if (!result.allowed) throw new RateLimitError('Too many requests. Please slow down.');
     })
     .group('/internal/interaction/v1', (app) => app
       .post('/interactions', async ({ request, body, params, set }) => {
@@ -230,10 +241,15 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         return withInteraction(ctx, factorReviewSchema, (state, rc) =>
           signIn.reviewFactors(state, { removePasskeyIds: input.remove_passkey_ids, removeTotp: input.remove_totp }, rc));
       })
-      .post('/interactions/:id/recovery/email', ({ request, body, params, set }) => {
+      .post('/interactions/:id/recovery/email', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(recoveryEmailSchema, ctx.body);
-        return withInteraction(ctx, recoveryEmailSchema, (state, rc) => deps.lifecycle.recovery.start(state, input.email, rc));
+        const result = await idempotent(deps.idempotency, {
+          scope: `interaction:recovery-start:${ctx.params['id']}`,
+          key: ctx.request.headers.get('idempotency-key'),
+          hash: requestHash({ email: input.email.toLowerCase() }),
+        }, async () => ({ status: 200, body: await withInteraction(ctx, recoveryEmailSchema, (state, rc) => deps.lifecycle.recovery.start(state, input.email, rc)) }));
+        return result.body;
       })
       .post('/interactions/:id/recovery/verify', ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;

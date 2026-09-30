@@ -64,6 +64,9 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
         },
       },
       crossOriginEmbedderPolicy: false, // Allow OAuth provider redirects
+      // §14.9: HSTS (preload only once the domain is ready), nosniff, referrer policy.
+      hsts: { maxAge: 63_072_000, includeSubDomains: true, preload: env.HSTS_PRELOAD },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }))
     // --- CORS (legacy API consumers only; OIDC endpoints use redirects) ---
     .use(
@@ -124,6 +127,12 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
       cookies,
       validateCookie: container.validateSessionCookieUseCase,
       isTrustedProxy,
+      rateLimiter: container.rateLimiter,
+      limits: {
+        tokenPerIp: env.RATE_LIMIT_OAUTH_TOKEN_IP_MAX,
+        tokenPerClient: env.RATE_LIMIT_OAUTH_TOKEN_CLIENT_MAX,
+        introspectPerClient: env.RATE_LIMIT_OAUTH_INTROSPECT_CLIENT_MAX,
+      },
     }))
     // --- Health routes (public) ---
     .use(
@@ -151,6 +160,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
         .use(
           createPasswordRoutes({
             requestPasswordReset: container.requestPasswordResetUseCase,
+            idempotency: container.idempotencyStore,
             confirmPasswordReset: container.confirmPasswordResetUseCase,
             changePassword: container.changePasswordUseCase,
             isTrustedProxy,
@@ -163,6 +173,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
             confirmEmailVerification: container.confirmEmailVerificationUseCase,
             sendPhoneVerification: container.sendPhoneVerificationUseCase,
             confirmPhoneVerification: container.confirmPhoneVerificationUseCase,
+            idempotency: container.idempotencyStore,
             isTrustedProxy,
           }),
         )
@@ -234,6 +245,9 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
     logout: container.oidc.logout,
     clients: container.oidc.clients,
     lifecycle: { recovery: container.lifecycle.recovery, reports: container.lifecycle.reports },
+    rateLimiter: container.rateLimiter,
+    perIpPerMinute: env.RATE_LIMIT_INTERACTION_IP_MAX,
+    idempotency: container.idempotencyStore,
     accountPortal: (authenticateCaller) => createAccountPortalApi({
       authenticateCaller,
       cookies: container.sessionCookies,

@@ -1,44 +1,67 @@
 /**
- * Redis-backed rate limiter using a sliding window counter.
- * Key format: rate:{key}
- * Uses INCR + EXPIRE for atomic counter increment.
+ * Redis-backed SLIDING-WINDOW rate limiter (§14.2), atomic in one Lua call.
+ *
+ * Sliding-window counter: the estimate is the current fixed window's count
+ * plus the previous window's count weighted by how much of it still
+ * overlaps the sliding window. O(1) memory per key, no burst at window
+ * boundaries (unlike a fixed window). Refused requests are not counted, so
+ * hammering a limited key does not extend the block.
+ * Keys: rate:{key}:{windowIndex}.
  */
 import type { IRateLimiter, RateLimitResult } from '../../../ports/outbound/index.js';
 import type Redis from 'ioredis';
 
+// KEYS[1]=current window, KEYS[2]=previous window; ARGV: now ms, window ms, max
+const SLIDING_WINDOW_SCRIPT = `
+local window = tonumber(ARGV[2])
+local now = tonumber(ARGV[1])
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local previous = tonumber(redis.call('GET', KEYS[2]) or '0')
+local elapsed = now % window
+local estimate = previous * ((window - elapsed) / window) + current
+if estimate + 1 > tonumber(ARGV[3]) then
+  return {0, math.floor(estimate), window - elapsed}
+end
+redis.call('INCR', KEYS[1])
+redis.call('PEXPIRE', KEYS[1], window * 2)
+return {1, math.floor(estimate + 1), window - elapsed}
+`;
+
 export class RedisRateLimiter implements IRateLimiter {
-  constructor(private readonly redis: Redis) {}
+  constructor(private readonly redis: Redis, private readonly clock: () => number = Date.now) {}
 
   async check(key: string, max: number, windowMs: number): Promise<RateLimitResult> {
-    const redisKey = `rate:${key}`;
-    const windowSeconds = Math.ceil(windowMs / 1000);
-
-    // Lua script for atomic INCR + set TTL only if key is new
-    const luaScript = `
-      local current = redis.call('INCR', KEYS[1])
-      if current == 1 then
-        redis.call('EXPIRE', KEYS[1], ARGV[1])
-      end
-      local ttl = redis.call('TTL', KEYS[1])
-      return {current, ttl}
-    `;
-
-    const result = (await this.redis.eval(luaScript, 1, redisKey, windowSeconds.toString())) as [number, number];
-    const count = result[0]!;
-    const ttl = result[1]!;
-
-    const resetAt = new Date(Date.now() + ttl * 1000);
-    const remaining = Math.max(0, max - count);
-
+    const now = this.clock();
+    const index = Math.floor(now / windowMs);
+    const [allowed, count, msToWindowEnd] = (await this.redis.eval(
+      SLIDING_WINDOW_SCRIPT, 2, `rate:${key}:${index}`, `rate:${key}:${index - 1}`,
+      String(now), String(windowMs), String(max),
+    )) as [number, number, number];
     return {
-      allowed: count <= max,
-      remaining,
-      resetAt,
+      allowed: allowed === 1,
+      remaining: Math.max(0, max - count),
+      // Conservative: the estimate drops continuously; by the end of the
+      // current fixed window at least one request is available again.
+      resetAt: new Date(now + msToWindowEnd),
     };
   }
 
   async reset(key: string): Promise<void> {
-    await this.redis.del(`rate:${key}`);
+    // Unknown window size here: clear every window of this key.
+    const keys = await this.scan(`rate:${key}:*`);
+    if (keys.length) await this.redis.del(...keys);
+  }
+
+  private async scan(pattern: string): Promise<string[]> {
+    const prefix = (this.redis.options.keyPrefix ?? '');
+    const found: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, batch] = await this.redis.scan(cursor, 'MATCH', `${prefix}${pattern}`, 'COUNT', 100);
+      cursor = next;
+      found.push(...batch.map((k) => (prefix && k.startsWith(prefix) ? k.slice(prefix.length) : k)));
+    } while (cursor !== '0');
+    return found;
   }
 }
 

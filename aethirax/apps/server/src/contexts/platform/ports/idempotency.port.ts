@@ -14,6 +14,8 @@ export interface IIdempotencyStore {
   complete(scope: string, key: string, requestHash: string, response: unknown): Promise<void>;
   /** Releases an in-flight key after a failure so the caller may retry. */
   abandon(scope: string, key: string): Promise<void>;
+  /** Retention: removes expired records. */
+  purgeExpired(now?: Date): Promise<number>;
 }
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_\-:.]{8,128}$/;
