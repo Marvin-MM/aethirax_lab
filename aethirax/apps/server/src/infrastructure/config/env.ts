@@ -75,6 +75,18 @@ const envSchema = z.object({
     },
     z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).optional(),
   ),
+  // aethirax.identity.v1 TokenService: verified caller identity → OAuth client_id it acts as,
+  // e.g. {"billing.svc.internal":"billing-web"}.
+  GRPC_CALLER_CLIENTS_JSON: z.preprocess(
+    (v) => {
+      if (v === undefined || v === '') return undefined;
+      if (typeof v !== 'string') return v;
+      try { return JSON.parse(v); } catch { return v; }
+    },
+    z.record(z.string().min(1), z.string().min(1)).optional(),
+  ),
+  // Server-enforced maximum deadline for aethirax.identity.v1 methods.
+  GRPC_MAX_DEADLINE_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
 
   // ---- Trust proxy (Priority 15) ---------------------------------------------
   // Comma-separated CIDRs (e.g. ingress/load-balancer ranges). X-Forwarded-For

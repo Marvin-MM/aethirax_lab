@@ -1,0 +1,53 @@
+// TokenService: token introspection and service-initiated sign-out.
+syntax = "proto3";
+
+package aethirax.identity.v1;
+
+option java_package = "com.aethirax.identity.v1";
+option java_multiple_files = true;
+
+service TokenService {
+  // Same semantics as POST /oauth/introspect (RFC 7662): the caller is the
+  // OAuth client mapped to its mTLS identity, and details are revealed only
+  // for tokens issued to that client or targeting its audience; anything
+  // else is `active: false`. Checks revocation, grant status and user status.
+  rpc Introspect(IntrospectRequest) returns (IntrospectResponse);
+  // RESTRICTED scope. Revokes every grant the user holds for the CALLER'S
+  // OWN client (sign the user out of that product everywhere), with
+  // back-channel logout. Requires `idempotency-key` metadata; a repeated key
+  // returns the original result, a reused key with a different request is
+  // ALREADY_EXISTS.
+  rpc RevokeUserGrants(RevokeUserGrantsRequest) returns (RevokeUserGrantsResponse);
+}
+
+message IntrospectRequest {
+  string token = 1;
+  // "access_token" or "refresh_token" (optional).
+  string token_type_hint = 2;
+}
+
+message IntrospectResponse {
+  bool active = 1;
+  string token_type = 2;
+  string sub = 3;
+  string client_id = 4;
+  string scope = 5;
+  string aud = 6;
+  int64 exp = 7;
+  int64 iat = 8;
+  string jti = 9;
+  string sid = 10;
+  string acr = 11;
+  repeated string amr = 12;
+  int64 auth_time = 13;
+}
+
+message RevokeUserGrantsRequest {
+  string sub = 1;
+  // Free-form, audited (e.g. "fraud_suspected"). Max 64 characters.
+  string reason = 2;
+}
+
+message RevokeUserGrantsResponse {
+  int32 revoked_grants = 1;
+}

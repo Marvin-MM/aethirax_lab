@@ -1,0 +1,38 @@
+// Aethirax identity API, version 1 — shared messages.
+//
+// Callers authenticate with mTLS (the certificate identity is on the
+// allowlist and scoped per method) plus the shared service secret in the
+// `x-service-secret` metadata. There are no credential-verification methods
+// over gRPC: passwords, codes and passkeys are only ever presented to the
+// Aethirax hosted UI.
+//
+// Errors use standard gRPC status codes; the `aethirax-error-code` trailing
+// metadata carries a stable machine-readable code (e.g. USER_NOT_FOUND).
+syntax = "proto3";
+
+package aethirax.identity.v1;
+
+option java_package = "com.aethirax.identity.v1";
+option java_multiple_files = true;
+
+enum UserStatus {
+  USER_STATUS_UNSPECIFIED = 0;
+  USER_STATUS_ACTIVE = 1;
+  USER_STATUS_DEACTIVATED = 2;
+  USER_STATUS_DELETION_SCHEDULED = 3;
+}
+
+// Public profile fields and status only. `sub` is the stable user
+// identifier, identical to the `sub` claim of Aethirax ID/access tokens.
+message User {
+  string sub = 1;
+  string email = 2;
+  bool email_verified = 3;
+  string name = 4;
+  string given_name = 5;
+  string family_name = 6;
+  string avatar_url = 7;
+  UserStatus status = 8;
+  // RFC 3339 timestamp.
+  string created_at = 9;
+}

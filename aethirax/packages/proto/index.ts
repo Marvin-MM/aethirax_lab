@@ -19,3 +19,7 @@ export const LEGACY_AUTH_PROTO: string = path.join(PROTO_ROOT, 'auth.proto');
 
 /** Directory holding the versioned `aethirax.identity.v1` contracts. */
 export const IDENTITY_V1_PROTO_DIR: string = path.join(PROTO_ROOT, 'aethirax', 'identity', 'v1');
+
+/** Versioned service contracts (load with `includeDirs: [PROTO_ROOT]`). */
+export const USER_DIRECTORY_V1_PROTO: string = path.join(IDENTITY_V1_PROTO_DIR, 'user_directory.proto');
+export const TOKEN_SERVICE_V1_PROTO: string = path.join(IDENTITY_V1_PROTO_DIR, 'token_service.proto');

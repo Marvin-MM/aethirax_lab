@@ -220,14 +220,23 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Events written in the same database transaction as the change | partial | Events are enqueued immediately after the change, in the same request; a crash between the two can drop an event (see R20) |
 | §12.5 tests (signature round trip, retries and dead-letter, racing workers, SSRF, stable `event_id`) | present | `tests/unit/contexts/events-domain.test.ts`, `tests/integration/phase8-events.test.ts` |
 
-### 2.9 Phases 9–11
+### 2.9 Phase 9: service-to-service gRPC (§13)
+| Requirement | Status | Where |
+|---|---|---|
+| Legacy `auth.AuthService` unchanged (incl. `ValidateSessionCookie`, deprecated `ValidateSession`), deprecated in the proto, usage metered per caller | present | `packages/proto/auth.proto`, `grpc-server.ts` (`recordLegacyUsage` in `authorize`), legacy regression suite |
+| `aethirax.identity.v1.UserDirectory`: `GetUser`, `BatchGetUsers` (≤ 100), `GetUserByEmail` (restricted, verified users only, audited); public profile fields and status only | present | `packages/proto/aethirax/identity/v1/*.proto`, `adapters/inbound/grpc/identity-v1.ts` |
+| `TokenService`: `Introspect` (HTTP semantics for the client mapped to the mTLS identity), `RevokeUserGrants` (restricted, caller's own client only, back-channel logout) | present | `identity-v1.ts`, `GRPC_CALLER_CLIENTS_JSON` |
+| Same hardening on every v1 method: secret + mTLS allowlist + default-deny scopes (fully-qualified names), server-enforced max deadline, size limits, `idempotency-key` on mutations, structured errors (`aethirax-error-code`) | present | `identity-v1.ts`, `contexts/platform/application/cache-idempotency.store.ts` |
+| No credential-verification RPCs | present | — |
+| §13.3 tests (scope enforcement per method, legacy regression, `GetUserByEmail` hides unverified users) | present | `tests/integration/phase9-grpc-v1.test.ts`, `tests/regression/legacy-grpc.test.ts` |
+
+### 2.10 Phases 10–11
 | Area | Status |
 |---|---|
-| gRPC `aethirax.identity.v1` (`UserDirectory`, `TokenService`) (§13) | missing |
-| Turnstile, sliding-window limiter, idempotency keys, audit hash chain, kill switches, Admin API v1, OTel, load test, security headers (§14) | missing (helmet headers partially present) |
+| Turnstile, sliding-window limiter, idempotency keys (HTTP), audit hash chain, kill switches, Admin API v1, OTel, load test, security headers (§14) | missing (helmet headers partially present; gRPC idempotency in Phase 9) |
 | Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | partial (ADR 0005, gap report, `docs/webhooks.md`) |
 
-### 2.10 Configuration (§20)
+### 2.11 Configuration (§20)
 All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RESOURCE`, `INTERNAL_API_PORT`, `INTERNAL_API_SECRET`, `WEB_APP_IDENTITY`, `SIGNING_KEY_ENCRYPTION_KEY`, `JWKS_CACHE_MAX_AGE`, `ACCESS_TOKEN_DEFAULT_TTL`, session class lifetimes, `RECOVERY_WAIT_DAYS`, `REPORT_CODE_HMAC_SECRET`, `TURNSTILE_SECRET_KEY`, `GEOIP_DB_PATH`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LEGACY_DIRECT_AUTH_API_ENABLED` and `WEBHOOK_ALLOW_PRIVATE_TARGETS`.
 
 ---
@@ -286,6 +295,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 9 | gRPC `aethirax.identity.v1` (UserDirectory, TokenService) on the existing server with the same gate, max deadlines, idempotency keys and structured errors; legacy AuthService deprecated in the proto and metered per caller. No legacy contract changes |
 | 2026-09-30 | 8 | Signed webhooks (subscriptions with rotating encrypted secrets, fan-out to clients with a grant for the user), delivery worker for webhooks and back-channel logout (leases, backoff, 24 h dead-letter, per-attempt records), SSRF-safe outbound client (send-time DNS vetting with pinned connections), `user.updated` / `session.revoked` / `grant.revoked` events, back-channel URI validation at client registration, `docs/webhooks.md`. No legacy contract changes |
 | 2026-09-30 | 7 | Account API (`/api/account/v1`): profile, sessions with apps and `is_current`, session / app revocation with back-channel cascade, security overview, activity feed; RFC 9470 challenge for stale `auth_time`; per-user and per-client limits; hosted deep-link `return_to` validation. No legacy contract changes |
 | 2026-09-30 | 6 | Account lifecycle: report codes in every security notification, "this wasn't me" lockdown with forced credential reset (e-mail re-verification, new password, factor review), e-mail change revert window, Path B recovery with scheduler (notices, readiness, expiry) and change freeze, soft/restore/hard deletion, new-device notices, lifecycle maintenance job. Legacy contract notes: the e-mail-change notice to the old address is now a security notification (masked new address, report code); legacy login/social login return `403 ACCOUNT_DELETION_SCHEDULED` for accounts scheduled for deletion; TOTP / recovery-code / e-mail changes return `409 ACCOUNT_RECOVERY_PENDING` during a Path B wait |

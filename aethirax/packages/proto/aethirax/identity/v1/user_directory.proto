@@ -1,0 +1,40 @@
+// UserDirectory: read-only user lookups for first-party services.
+syntax = "proto3";
+
+package aethirax.identity.v1;
+
+import "aethirax/identity/v1/common.proto";
+
+option java_package = "com.aethirax.identity.v1";
+option java_multiple_files = true;
+
+service UserDirectory {
+  // NOT_FOUND when no such user.
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  // At most 100 subs per call (INVALID_ARGUMENT above that). Unknown subs are listed in `not_found`.
+  rpc BatchGetUsers(BatchGetUsersRequest) returns (BatchGetUsersResponse);
+  // RESTRICTED scope. Only users with a verified e-mail are returned
+  // (NOT_FOUND otherwise, indistinguishable from an unknown address). Audited.
+  rpc GetUserByEmail(GetUserByEmailRequest) returns (GetUserResponse);
+}
+
+message GetUserRequest {
+  string sub = 1;
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+message BatchGetUsersRequest {
+  repeated string subs = 1;
+}
+
+message BatchGetUsersResponse {
+  repeated User users = 1;
+  repeated string not_found = 2;
+}
+
+message GetUserByEmailRequest {
+  string email = 1;
+}

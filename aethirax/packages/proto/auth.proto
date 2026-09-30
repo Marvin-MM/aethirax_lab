@@ -12,6 +12,14 @@ option java_outer_classname = "AuthProto";
 //
 // BREAKING CHANGES: Removing or renaming fields/methods is breaking.
 // SAFE CHANGES:     Adding new optional fields or new RPC methods.
+//
+// DEPRECATED (Aethirax decision D12): every method of this service keeps
+// working unchanged for existing callers, and usage is metered per caller so
+// removal can be scheduled. New integrations use OpenID Connect for sign-in
+// and the versioned `aethirax.identity.v1` services (UserDirectory,
+// TokenService) for lookups, introspection and service-initiated sign-out.
+// The `package` and `java_package` values are part of the wire and codegen
+// contract and are intentionally unchanged.
 // =============================================================================
 
 service AuthService {

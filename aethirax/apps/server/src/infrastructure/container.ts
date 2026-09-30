@@ -79,6 +79,8 @@ import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/red
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
 import { wireEvents, type EventServices } from './wiring/events.js';
+import { CacheIdempotencyStore } from '../contexts/platform/application/cache-idempotency.store.js';
+import type { IIdempotencyStore } from '../contexts/platform/ports/idempotency.port.js';
 import { AccountApiService } from '../contexts/account/application/account-api.service.js';
 import { PrismaAccountActivityRepository } from '../contexts/account/adapters/persistence/prisma-account-activity.repository.js';
 import { SecurityCodeService } from '../contexts/recovery/application/security-code.service.js';
@@ -146,6 +148,8 @@ export interface Container {
   accountApiService: AccountApiService;
   // Phase 8: events
   events: EventServices;
+  // Phase 9+: idempotency for mutating calls
+  idempotencyStore: IIdempotencyStore;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -596,5 +600,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     lifecycle,
     accountApiService,
     events,
+    idempotencyStore: new CacheIdempotencyStore(cacheStore),
   };
 }

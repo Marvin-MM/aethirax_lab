@@ -43,6 +43,7 @@ export interface OidcServices {
   signingKeys: SigningKeyService;
   authenticator: ClientAuthenticator;
   revocation: GrantRevocationService;
+  tokenIssuer: TokenIssuer;
   authorization: AuthorizationService;
   tokens: TokenService;
   queries: TokenQueryService;
@@ -167,5 +168,5 @@ export function wireOidc(params: {
 
   const registration = new ClientRegistrationService(clients, clientSecretKey, { allowPrivateOutboundTargets: params.allowPrivateOutboundTargets });
 
-  return { issuer, clients, grants, signingKeys, authenticator, revocation, authorization, tokens, queries, logout, registration, clientSecretKey };
+  return { issuer, clients, grants, signingKeys, authenticator, revocation, tokenIssuer, authorization, tokens, queries, logout, registration, clientSecretKey };
 }

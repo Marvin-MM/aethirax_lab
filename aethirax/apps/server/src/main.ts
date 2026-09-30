@@ -137,6 +137,7 @@ async function bootstrap() {
   // Defer gRPC import to avoid loading proto unnecessarily in tests
   const { createGrpcServer, shutdownGrpcServer } = await import('./adapters/inbound/grpc/grpc-server.js');
   const { createGrpcHandlers } = await import('./adapters/inbound/grpc/grpc-handlers.js');
+  const { addIdentityV1Services } = await import('./adapters/inbound/grpc/identity-v1.js');
 
   const grpcHandlers = createGrpcHandlers(container);
   const allowedCallerIdentities = env.GRPC_ALLOWED_CALLER_IDENTITIES.split(',').map((s) => s.trim()).filter(Boolean);
@@ -147,18 +148,24 @@ async function bootstrap() {
     }
   }
   const methodScopes = env.GRPC_METHOD_SCOPES_JSON;
-  const { server: grpcServer } = await createGrpcServer(
-    env.GRPC_PORT,
-    {
-      serviceSecret: serviceSecretKeyRing,
-      ...(env.GRPC_TLS_CERT_PATH && { tlsCertPath: env.GRPC_TLS_CERT_PATH }),
-      ...(env.GRPC_TLS_KEY_PATH && { tlsKeyPath: env.GRPC_TLS_KEY_PATH }),
-      ...(env.GRPC_TLS_CA_PATH && { tlsCaPath: env.GRPC_TLS_CA_PATH }),
-      allowedCallerIdentities,
-      ...(methodScopes && { methodScopes }),
-    },
-    grpcHandlers,
-  );
+  const grpcConfig = {
+    serviceSecret: serviceSecretKeyRing,
+    ...(env.GRPC_TLS_CERT_PATH && { tlsCertPath: env.GRPC_TLS_CERT_PATH }),
+    ...(env.GRPC_TLS_KEY_PATH && { tlsKeyPath: env.GRPC_TLS_KEY_PATH }),
+    ...(env.GRPC_TLS_CA_PATH && { tlsCaPath: env.GRPC_TLS_CA_PATH }),
+    allowedCallerIdentities,
+    ...(methodScopes && { methodScopes }),
+    ...(env.GRPC_CALLER_CLIENTS_JSON && { callerClients: env.GRPC_CALLER_CLIENTS_JSON }),
+    maxDeadlineMs: env.GRPC_MAX_DEADLINE_MS,
+  };
+  const { server: grpcServer } = await createGrpcServer(env.GRPC_PORT, grpcConfig, grpcHandlers, (server) => addIdentityV1Services(server, grpcConfig, {
+    users: container.userRepo,
+    tokens: container.oidc.queries,
+    clients: container.oidc.clients,
+    revocation: container.oidc.revocation,
+    idempotency: container.idempotencyStore,
+    audit: container.auditRepo,
+  }));
   logger.info({ port: env.GRPC_PORT }, `[Bootstrap] gRPC server listening on port ${env.GRPC_PORT}`);
 
   logger.info('✅ Auth Service is fully operational');

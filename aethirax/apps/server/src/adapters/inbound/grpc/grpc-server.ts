@@ -23,6 +23,7 @@ import { LEGACY_AUTH_PROTO, PROTO_ROOT } from '@aethirax/proto';
 import { logger } from '../../../infrastructure/logger.js';
 import { GRPC_SERVICE_SECRET_HEADER, GRPC_MAX_RECEIVE_MESSAGE_LENGTH, GRPC_BATCH_GET_USERS_MAX } from '../../../shared/constants.js';
 import { activeVerificationKeys, type KeyLike } from '../../../shared/crypto/key-ring.js';
+import { recordLegacyUsage } from '../../../infrastructure/observability/legacy-usage.js';
 
 // Fix for Bun/Webpack bundlers breaking protobufjs's dynamic fs require
 protobufjs.util.fs = fs as unknown as { [k: string]: unknown };
@@ -134,6 +135,16 @@ export interface GrpcServerConfig {
    * method in its list) is refused. Configured via GRPC_METHOD_SCOPES_JSON.
    */
   methodScopes?: Record<string, string[]>;
+  /** aethirax.identity.v1: verified caller identity → the OAuth client_id it acts as (TokenService). */
+  callerClients?: Record<string, string>;
+  /** Server-enforced maximum deadline for v1 methods. */
+  maxDeadlineMs?: number;
+  /**
+   * TEST ONLY — never set from configuration. Takes the caller identity from
+   * `x-test-caller-identity` metadata instead of a client certificate, so the
+   * suites can exercise scope enforcement without issuing certificates.
+   */
+  trustIdentityMetadataForTests?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,6 +189,22 @@ export function getCallerIdentities(call: grpc.ServerUnaryCall<unknown, unknown>
   return identities;
 }
 
+/** Identities for authorization: certificate identities (or the test seam). */
+function callerIdentitiesFor(call: grpc.ServerUnaryCall<unknown, unknown>, config: GrpcServerConfig): string[] {
+  if (config.trustIdentityMetadataForTests) {
+    const value = call.metadata.get('x-test-caller-identity')[0];
+    return typeof value === 'string' && value ? [value] : [];
+  }
+  return getCallerIdentities(call);
+}
+
+/** The verified identity a call was authorized as (the allowlisted one when mTLS is on). */
+export function resolveCallerIdentity(call: grpc.ServerUnaryCall<unknown, unknown>, config: GrpcServerConfig): string | null {
+  const identities = callerIdentitiesFor(call, config);
+  if (config.allowedCallerIdentities.length > 0) return identities.find((id) => config.allowedCallerIdentities.includes(id)) ?? null;
+  return identities[0] ?? null;
+}
+
 /** First certificate identity (CN, then SANs), or null. Kept for callers that log a single identity. */
 export function getCallerIdentity(call: grpc.ServerUnaryCall<unknown, unknown>): string | null {
   return getCallerIdentities(call)[0] ?? null;
@@ -220,7 +247,7 @@ export function authorize(
   if (config.allowedCallerIdentities.length > 0) {
     // mTLS is meant to be active — a missing or non-allowlisted identity
     // is rejected even with a valid shared secret.
-    const identity = getCallerIdentities(call).find((id) => config.allowedCallerIdentities.includes(id));
+    const identity = callerIdentitiesFor(call, config).find((id) => config.allowedCallerIdentities.includes(id));
     if (!identity) {
       forbiddenCallback(callback, 'Caller identity is not on the allowlist');
       return false;
@@ -234,6 +261,8 @@ export function authorize(
     }
   }
 
+  // D12: legacy AuthService methods (bare names) are metered per caller.
+  if (!methodName.includes('/')) recordLegacyUsage('grpc', methodName, resolveCallerIdentity(call, config));
   return true;
 }
 
@@ -259,6 +288,8 @@ export async function createGrpcServer(
   port: number,
   config: GrpcServerConfig,
   handlers: GrpcHandlers,
+  /** Registers additional services (aethirax.identity.v1) before the server binds. */
+  register?: (server: grpc.Server) => void,
 ): Promise<{ server: grpc.Server; port: number }> {
   const proto = loadProto();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -431,6 +462,7 @@ export async function createGrpcServer(
     },
   });
 
+  register?.(server);
   const credentials = buildCredentials(config);
 
   return new Promise<{ server: grpc.Server; port: number }>((resolve, reject) => {

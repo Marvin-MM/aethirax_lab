@@ -130,6 +130,9 @@ export const AuditEventType = {
   // --- Phase 8: events ---
   EVENT_DELIVERY_DEAD_LETTERED: 'event_delivery_dead_lettered',
   WEBHOOK_SUBSCRIPTION_CHANGED: 'webhook_subscription_changed',
+  // --- Phase 9: gRPC v1 ---
+  GRPC_USER_LOOKUP_BY_EMAIL: 'grpc_user_lookup_by_email',
+  GRPC_USER_GRANTS_REVOKED: 'grpc_user_grants_revoked',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];
