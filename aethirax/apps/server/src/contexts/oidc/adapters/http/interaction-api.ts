@@ -250,6 +250,17 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         const input = parse(newPasswordSchema, ctx.body);
         return withInteraction(ctx, newPasswordSchema, (state, rc) => deps.lifecycle.recovery.complete(state, input.new_password, rc));
       })
+      // §11.4 deep links into the hosted account pages: `return_to` is kept
+      // only on an exact match with the client's registered return URLs.
+      .get('/clients/:client_id/return-target', async ({ params, query }) => {
+        const client = await deps.clients.findByClientId(params['client_id'] ?? '');
+        if (!client || client.status !== 'active') return { client: null, return_to: null };
+        const requested = typeof query['return_to'] === 'string' ? query['return_to'] : null;
+        return {
+          client: { client_id: client.clientId, branding: client.branding ?? { display_name: client.name, logo_url: null, primary_color: null, accent_color: null } },
+          return_to: requested && client.returnUrls.includes(requested) ? requested : null,
+        };
+      })
       // Code-based flows from notification e-mails (no interaction, no session).
       .post('/security/report', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;

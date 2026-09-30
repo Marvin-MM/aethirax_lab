@@ -26,6 +26,7 @@ import { createLegacyApiPlugin } from './adapters/inbound/http/middleware/legacy
 import { createInteractionApi } from './contexts/oidc/adapters/http/interaction-api.js';
 import { createOidcRoutes, OIDC_PATH_PREFIXES } from './contexts/oidc/adapters/http/oidc-routes.js';
 import { createAccountPortalApi } from './contexts/account/adapters/http/account-portal-api.js';
+import { ACCOUNT_API_PREFIX, createAccountApi } from './contexts/account/adapters/http/account-api.js';
 import { createResendWebhookRoutes } from './adapters/inbound/http/routes/resend-webhook.routes.js';
 import { getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
 
@@ -100,7 +101,16 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
       cookies,
     }))
     // --- CSRF (reads `auth` from the session plugin — registered after it) ---
-    .use(createCsrfPlugin({ cookies, allowedOrigins, exemptPathPrefixes: OIDC_PATH_PREFIXES }))
+    .use(createCsrfPlugin({ cookies, allowedOrigins, exemptPathPrefixes: [...OIDC_PATH_PREFIXES, `${ACCOUNT_API_PREFIX}/`] }))
+    // --- Account API (§11): bearer tokens only ---
+    .use(createAccountApi({
+      resource: env.ACCOUNT_API_RESOURCE ?? null,
+      service: container.accountApiService,
+      tokens: container.oidc.queries,
+      rateLimiter: container.rateLimiter,
+      limits: { perUserPerMinute: env.RATE_LIMIT_ACCOUNT_API_USER_MAX, perClientPerMinute: env.RATE_LIMIT_ACCOUNT_API_CLIENT_MAX },
+      isTrustedProxy,
+    }))
     // --- OIDC provider (§8) ---
     .use(createOidcRoutes({
       issuer: container.oidc.issuer,

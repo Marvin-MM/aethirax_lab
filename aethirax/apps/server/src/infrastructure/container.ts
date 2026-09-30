@@ -78,6 +78,8 @@ import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
 import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
+import { AccountApiService } from '../contexts/account/application/account-api.service.js';
+import { PrismaAccountActivityRepository } from '../contexts/account/adapters/persistence/prisma-account-activity.repository.js';
 import { SecurityCodeService } from '../contexts/recovery/application/security-code.service.js';
 import { PrismaRecoveryRequestRepository, PrismaSecurityCodeRepository } from '../contexts/recovery/adapters/persistence/prisma-recovery.repositories.js';
 import { RecoveryAwareChangeGuard } from '../contexts/recovery/application/recovery-aware-change-guard.js';
@@ -139,6 +141,8 @@ export interface Container {
   oidc: OidcServices;
   // Phase 6: account lifecycle
   lifecycle: LifecycleServices;
+  // Phase 7: Account API
+  accountApiService: AccountApiService;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -531,6 +535,22 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   });
   onEmailChanged = (user, oldEmail, newEmail, meta) => lifecycle.reports.recordEmailChange(user, oldEmail, newEmail, meta);
 
+  // --- Phase 7: Account API ---
+  const accountApiService = new AccountApiService({
+    users: userRepo,
+    sessions: sessionService,
+    clients: oidc.clients,
+    grants: oidc.grants,
+    revocation: oidc.revocation,
+    passkeys: passkeyService,
+    inventory: secondFactorInventory,
+    recoveryCodes: recoveryCodeRepo,
+    recoveryEmails: recoveryEmailRepo,
+    activity: new PrismaAccountActivityRepository(prisma),
+    device: new UaParserDeviceParser(),
+    audit: auditRepo,
+  });
+
   const internalApiKeyRing = resolveKeyRing({
     ringJson: env.INTERNAL_API_KEY_RING,
     currentSecret: env.INTERNAL_API_SECRET,
@@ -566,5 +586,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     userRepo, recoveryCodeRepo,
     oidc,
     lifecycle,
+    accountApiService,
   };
 }

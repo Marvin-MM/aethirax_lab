@@ -196,16 +196,26 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Product events (`user.security_lockdown`, `user.deletion_scheduled`, `user.deleted`, …) | partial | `IProductEventPublisher`; interim audit-log publisher until the Phase 8 webhook fan-out |
 | §10.6 tests (Path B incl. auto-cancel and blocked changes, lockdown + forced reset, revert, soft/restore/hard delete, one notification per trigger) | present | `tests/integration/phase6-lifecycle.test.ts`, `tests/unit/contexts/recovery-domain.test.ts` |
 
-### 2.7 Phases 7–11
+### 2.7 Phase 7: Account API (§11)
+| Requirement | Status | Where |
+|---|---|---|
+| `/api/account/v1/*`, bearer `at+jwt` only (no cookies, CSRF-exempt), `aud` = `ACCOUNT_API_RESOURCE`, scope per endpoint, grant / denylist / user status checked, per-user and per-client rate limits | present | `contexts/account/adapters/http/account-api.ts` |
+| Tokens via RFC 8707 resource indicators, single audience, clients allowlisted (`allowed_resources`) | present | Phase 4 `authorization-request.ts`, `token-issuer.ts` |
+| `/me`, `/sessions` (handle, device, coarse location, masked IP, class, acr, `is_current` from `sid`, apps per session), `DELETE /sessions/{handle}` (cascade + back-channel), `POST /sessions/revoke-others`, `/apps` (grouped by client), `DELETE /apps/{client_id}` (refused for the caller), `/security` (no secrets / credential IDs), `/activity` (keyset-paginated, masked IPs) | present | `contexts/account/application/account-api.service.ts` |
+| Revocations require `auth_time` ≤ 12 h, else RFC 9470 `insufficient_user_authentication` with `max_age` | present | `account-api.ts` (`REVOCATION_MAX_AUTH_AGE_SECONDS`) |
+| No Account API endpoints for sensitive changes; hosted deep links with exact-match `return_to` (`oauth_client_return_urls`) and client branding | present | Interaction API `GET /clients/:client_id/return-target` |
+| OpenAPI documentation | missing | Phase 11 (`docs/openapi/`) |
+| §11.5 tests (audience, scope, BOLA for every `{handle}`/`{client_id}`, `is_current`, back-channel on revoke, step-up challenge, no secrets) | present | `tests/integration/phase7-account-api.test.ts` |
+
+### 2.8 Phases 8–11
 | Area | Status |
 |---|---|
-| Account API `/api/account/v1/*` (§11) | missing |
-| Event outbox generalisation, signed webhooks, back-channel delivery, SSRF guard (§12) | missing (email outbox only) |
+| Signed webhooks, back-channel logout delivery, SSRF guard (§12) | partial (outbox generalised in Phase 4; back-channel tokens enqueued; delivery worker missing) |
 | gRPC `aethirax.identity.v1` (`UserDirectory`, `TokenService`) (§13) | missing |
 | Turnstile, sliding-window limiter, idempotency keys, audit hash chain, kill switches, Admin API v1, OTel, load test, security headers (§14) | missing (helmet headers partially present) |
-| Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | missing |
+| Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | partial (ADR 0005, gap report) |
 
-### 2.8 Configuration (§20)
+### 2.9 Configuration (§20)
 All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RESOURCE`, `INTERNAL_API_PORT`, `INTERNAL_API_SECRET`, `WEB_APP_IDENTITY`, `SIGNING_KEY_ENCRYPTION_KEY`, `JWKS_CACHE_MAX_AGE`, `ACCESS_TOKEN_DEFAULT_TTL`, session class lifetimes, `RECOVERY_WAIT_DAYS`, `REPORT_CODE_HMAC_SECRET`, `TURNSTILE_SECRET_KEY`, `GEOIP_DB_PATH`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LEGACY_DIRECT_AUTH_API_ENABLED` and `WEBHOOK_ALLOW_PRIVATE_TARGETS`.
 
 ---
@@ -263,6 +273,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 7 | Account API (`/api/account/v1`): profile, sessions with apps and `is_current`, session / app revocation with back-channel cascade, security overview, activity feed; RFC 9470 challenge for stale `auth_time`; per-user and per-client limits; hosted deep-link `return_to` validation. No legacy contract changes |
 | 2026-09-30 | 6 | Account lifecycle: report codes in every security notification, "this wasn't me" lockdown with forced credential reset (e-mail re-verification, new password, factor review), e-mail change revert window, Path B recovery with scheduler (notices, readiness, expiry) and change freeze, soft/restore/hard deletion, new-device notices, lifecycle maintenance job. Legacy contract notes: the e-mail-change notice to the old address is now a security notification (masked new address, report code); legacy login/social login return `403 ACCOUNT_DELETION_SCHEDULED` for accounts scheduled for deletion; TOTP / recovery-code / e-mail changes return `409 ACCOUNT_RECOVERY_PENDING` during a Path B wait |
 | 2026-09-30 | 5 | Passkeys: registration, usernameless login, second factor, UV step-up, counter policy, management in the account portal (`/internal/interaction/v1/account/*`: security view, step-up, passkeys, TOTP with server-rendered QR, recovery codes). TOTP added/removed and recovery-code regeneration now send security notifications. Legacy contract note: a passkey-only account gets `403 PASSKEY_SIGN_IN_REQUIRED` from the legacy password login, legacy social login and legacy step-up (it could otherwise be downgraded to password-only); disabling TOTP keeps recovery codes while passkeys remain |
 | 2026-09-30 | 4 | OIDC provider on `jose` (ADR 0005): discovery, JWKS, authorize, token (code + refresh rotation/grace/reuse), userinfo, introspection, revocation, RP-initiated logout with hosted confirmation, back-channel logout tokens via the generalised outbox, signing-key lifecycle, client registration + dev seed. SSO session revocation now cascades to OIDC grants. A same-user re-authentication (step-up, prompt=login, max_age) keeps the session handle and rotates the cookie secret. No legacy contract changes |

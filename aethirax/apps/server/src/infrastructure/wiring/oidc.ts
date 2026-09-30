@@ -13,7 +13,7 @@ import type { SessionRevocationReason, SessionService } from '../../contexts/ses
 import type { InteractionService } from '../../contexts/oidc/application/interaction.service.js';
 import type { SignInFlow } from '../../contexts/oidc/application/sign-in-flow.js';
 import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
-import type { IClientRepository } from '../../contexts/oidc/ports/oidc.ports.js';
+import type { IClientRepository, IGrantRepository } from '../../contexts/oidc/ports/oidc.ports.js';
 import {
   PrismaClientRepository,
   PrismaGrantRepository,
@@ -38,6 +38,7 @@ import { AuditEventType } from '../../shared/types/index.js';
 export interface OidcServices {
   issuer: string;
   clients: IClientRepository;
+  grants: IGrantRepository;
   signingKeys: SigningKeyService;
   authenticator: ClientAuthenticator;
   revocation: GrantRevocationService;
@@ -157,5 +158,5 @@ export function wireOidc(params: {
 
   const registration = new ClientRegistrationService(clients, clientSecretKey);
 
-  return { issuer, clients, signingKeys, authenticator, revocation, authorization, tokens, queries, logout, registration, clientSecretKey };
+  return { issuer, clients, grants, signingKeys, authenticator, revocation, authorization, tokens, queries, logout, registration, clientSecretKey };
 }

@@ -270,6 +270,9 @@ const envSchema = z.object({
   RATE_LIMIT_RECOVERY_START_EMAIL_MAX: z.coerce.number().int().positive().default(3), // per 24 hours
   RATE_LIMIT_SECURITY_CODE_IP_MAX: z.coerce.number().int().positive().default(10), // per hour
   RATE_LIMIT_SECURITY_CODE_EMAIL_MAX: z.coerce.number().int().positive().default(5), // per hour
+  // §11.1: Account API, per user and per client, per minute.
+  RATE_LIMIT_ACCOUNT_API_USER_MAX: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_ACCOUNT_API_CLIENT_MAX: z.coerce.number().int().positive().default(600),
   RATE_LIMIT_PASSWORD_RESET_WINDOW_MS: z.preprocess((v) => Number(v ?? 900000), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_MAX: z.preprocess((v) => Number(v ?? 3), z.number().positive()),
   RATE_LIMIT_VERIFY_EMAIL_WINDOW_MS: z.preprocess((v) => Number(v ?? 3600000), z.number().positive()),
