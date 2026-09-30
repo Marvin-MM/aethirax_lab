@@ -47,6 +47,7 @@ import { assertPasswordNotBreached } from '../../../application/shared/breach-ch
 import { contextWordsFromEmail } from '../../../domain/value-objects/password-blocklist.js';
 import { AuthError, OtpError, RateLimitError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import type { IBotProtection } from '../../platform/ports/bot-protection.port.js';
 
 export interface RecoveryConfig {
   waitDays: number;
@@ -84,6 +85,8 @@ export class AccountRecoveryService {
       audit: IAuditLogRepository;
       rateLimiter: IRateLimiter;
       config: RecoveryConfig;
+      /** Adaptive Turnstile challenge (§14.1). */
+      bot?: IBotProtection;
     },
   ) {}
 
@@ -95,9 +98,10 @@ export class AccountRecoveryService {
     return { type: 'show_recovery', stage: r.stage, masked_email: r.maskedEmail, masked_recovery_email: r.maskedRecoveryEmail, available_at: r.availableAt };
   }
 
-  async start(state: InteractionState, emailInput: string, meta: Meta): Promise<FlowOutcome> {
+  async start(state: InteractionState, emailInput: string, meta: Meta, turnstileToken?: string): Promise<FlowOutcome> {
     this.assertRecovery(state);
     const email = emailInput.trim().toLowerCase();
+    await this.deps.bot?.guard('recovery_start', { ip: meta.ipAddress, account: email, token: turnstileToken ?? null });
     const [ip, address] = await Promise.all([
       this.deps.rateLimiter.check(`recovery-start:ip:${meta.ipAddress}`, this.deps.config.startRate.perIp.max, this.deps.config.startRate.perIp.windowMs),
       this.deps.rateLimiter.check(`recovery-start:email:${email}`, this.deps.config.startRate.perEmail.max, this.deps.config.startRate.perEmail.windowMs),

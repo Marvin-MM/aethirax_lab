@@ -20,6 +20,8 @@ import type { StepUpUseCase, VerifyMfaChallengeUseCase } from '../../../../appli
 import type { SessionCookies } from '../../../../contexts/session/adapters/http/session-cookies.js';
 import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
 import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../../../shared/constants.js';
+import type { IBotProtection } from '../../../../contexts/platform/ports/bot-protection.port.js';
+import { InvalidCredentialsError } from '../../../../shared/errors/index.js';
 
 /**
  * Browser binding for the MFA step of the legacy password login: an
@@ -50,6 +52,8 @@ interface AuthRoutesDeps {
   verifyMfaChallengeUseCase: VerifyMfaChallengeUseCase;
   cookies: SessionCookies;
   isTrustedProxy: (ip: string) => boolean;
+  /** §14.1: adaptive challenge; the token arrives in `X-Turnstile-Token`. */
+  bot?: IBotProtection;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -63,6 +67,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
       const parsed = signupSchema.parse(body);
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
+      await deps.bot?.guard('signup', { ip, account: parsed.email, token: request.headers.get('x-turnstile-token') });
 
       const result = await deps.signupUseCase.execute({
         email: parsed.email,
@@ -85,6 +90,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
       const browserBinding = randomBytes(32).toString('base64url');
+      await deps.bot?.guard('login', { ip, account: parsed.email, token: request.headers.get('x-turnstile-token') });
 
       const result = await deps.loginUseCase.execute({
         email: parsed.email,
@@ -94,6 +100,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps) {
         ipAddress: ip,
         browserBinding,
         currentSessionSecret: getAuth(ctx)?.sessionSecret ?? null,
+      }).catch(async (err: unknown) => {
+        if (err instanceof InvalidCredentialsError) await deps.bot?.recordFailure('login', ip, parsed.email);
+        throw err;
       });
 
       // MFA-enabled accounts don't get a session yet: the client completes

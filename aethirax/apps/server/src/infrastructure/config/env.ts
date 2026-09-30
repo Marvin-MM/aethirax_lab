@@ -290,6 +290,14 @@ const envSchema = z.object({
   RATE_LIMIT_OAUTH_TOKEN_CLIENT_MAX: z.coerce.number().int().positive().default(600),
   RATE_LIMIT_OAUTH_INTROSPECT_CLIENT_MAX: z.coerce.number().int().positive().default(1200),
   RATE_LIMIT_INTERACTION_IP_MAX: z.coerce.number().int().positive().default(120),
+  // §14.1: Cloudflare Turnstile (adaptive). Without a secret, challenged requests
+  // fall back to the stricter limit (never fail open).
+  TURNSTILE_SECRET_KEY: optStr(z.string().min(10)),
+  TURNSTILE_VERIFY_URL: z.string().url().optional(),
+  BOT_IP_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(10),
+  BOT_ACCOUNT_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  BOT_VELOCITY_THRESHOLD: z.coerce.number().int().positive().default(30),
+  BOT_FALLBACK_MAX: z.coerce.number().int().positive().default(5),
   // §14.9: add `preload` to HSTS once the production domain is ready for the preload list.
   HSTS_PRELOAD: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   // §12: outbound webhooks and back-channel logout.

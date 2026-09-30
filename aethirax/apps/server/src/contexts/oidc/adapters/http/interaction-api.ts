@@ -205,7 +205,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(passwordLoginSchema, ctx.body);
         return withInteraction(ctx, passwordLoginSchema, (state, rc) =>
-          signIn.passwordLogin(state, { email: input.email, password: input.password, rememberMe: input.remember_me }, rc));
+          signIn.passwordLogin(state, { email: input.email, password: input.password, rememberMe: input.remember_me, ...(input.turnstile_token && { turnstileToken: input.turnstile_token }) }, rc));
       })
       .post('/interactions/:id/passkey/options', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
@@ -248,7 +248,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
           scope: `interaction:recovery-start:${ctx.params['id']}`,
           key: ctx.request.headers.get('idempotency-key'),
           hash: requestHash({ email: input.email.toLowerCase() }),
-        }, async () => ({ status: 200, body: await withInteraction(ctx, recoveryEmailSchema, (state, rc) => deps.lifecycle.recovery.start(state, input.email, rc)) }));
+        }, async () => ({ status: 200, body: await withInteraction(ctx, recoveryEmailSchema, (state, rc) => deps.lifecycle.recovery.start(state, input.email, rc, input.turnstile_token)) }));
         return result.body;
       })
       .post('/interactions/:id/recovery/verify', ({ request, body, params, set }) => {
@@ -281,7 +281,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
       .post('/security/report', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(securityCodeSchema, ctx.body);
-        await deps.lifecycle.reports.report(input.email, input.code, await context(ctx));
+        await deps.lifecycle.reports.report(input.email, input.code, await context(ctx), input.turnstile_token);
         cookies.clearAll(ctx.set);
         return { success: true };
       })
@@ -308,6 +308,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
           lastName: input.last_name,
           acceptedDocumentIds: input.accepted_document_ids,
           rememberMe: input.remember_me,
+          ...(input.turnstile_token && { turnstileToken: input.turnstile_token }),
         }, rc));
       })
       .post('/interactions/:id/verify-email', ({ request, body, params, set }) => {
@@ -317,7 +318,8 @@ export function createInteractionApi(deps: InteractionApiDeps) {
       })
       .post('/interactions/:id/verify-email/resend', ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
-        return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.resendEmailCode(state, rc));
+        const input = parse(csrfOnlySchema, ctx.body);
+        return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.resendEmailCode(state, rc, input.turnstile_token));
       })
       .post('/interactions/:id/mfa', ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;

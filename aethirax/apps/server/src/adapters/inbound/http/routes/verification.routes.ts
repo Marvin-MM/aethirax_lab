@@ -10,6 +10,7 @@ import type { SendEmailVerificationUseCase, ConfirmEmailVerificationUseCase } fr
 import type { SendPhoneVerificationUseCase, ConfirmPhoneVerificationUseCase } from '../../../../application/use-cases/phone-verification.use-cases.js';
 import { idempotent, requestHash } from '../../../../contexts/platform/application/idempotent.js';
 import type { IIdempotencyStore } from '../../../../contexts/platform/ports/idempotency.port.js';
+import type { IBotProtection } from '../../../../contexts/platform/ports/bot-protection.port.js';
 
 interface VerificationRoutesDeps {
   sendEmailVerification: SendEmailVerificationUseCase;
@@ -19,6 +20,8 @@ interface VerificationRoutesDeps {
   isTrustedProxy: (ip: string) => boolean;
   /** §14.3: `Idempotency-Key` honoured on OTP sends. */
   idempotency?: IIdempotencyStore;
+  /** §14.1: adaptive challenge on OTP resends; token in `X-Turnstile-Token`. */
+  bot?: IBotProtection;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -32,6 +35,7 @@ export function createVerificationRoutes(deps: VerificationRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
 
+      await deps.bot?.guard('otp_resend', { ip, account: authCtx.email, token: request.headers.get('x-turnstile-token') });
       const run = async () => {
         await deps.sendEmailVerification.execute({ userId: authCtx.userId, email: authCtx.email, ipAddress: ip, userAgent });
         return { status: 200, body: successResponse({ message: 'Verification email sent. Check your inbox.' }) };

@@ -16,6 +16,7 @@ import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import type { RequestPasswordResetUseCase, ConfirmPasswordResetUseCase, ChangePasswordUseCase } from '../../../../application/use-cases/password.use-cases.js';
 import { idempotent, requestHash } from '../../../../contexts/platform/application/idempotent.js';
 import type { IIdempotencyStore } from '../../../../contexts/platform/ports/idempotency.port.js';
+import type { IBotProtection } from '../../../../contexts/platform/ports/bot-protection.port.js';
 
 interface PasswordRoutesDeps {
   requestPasswordReset: RequestPasswordResetUseCase;
@@ -24,6 +25,8 @@ interface PasswordRoutesDeps {
   isTrustedProxy: (ip: string) => boolean;
   /** §14.3: `Idempotency-Key` honoured on password reset requests. */
   idempotency?: IIdempotencyStore;
+  /** §14.1: adaptive challenge; the token arrives in `X-Turnstile-Token`. */
+  bot?: IBotProtection;
   cookies: SessionCookies;
 }
 
@@ -38,6 +41,7 @@ export function createPasswordRoutes(deps: PasswordRoutesDeps) {
       const ip = resolveClientIp({ request, server, isTrustedProxy: deps.isTrustedProxy });
       const userAgent = request.headers.get('user-agent') ?? '';
 
+      await deps.bot?.guard('password_reset', { ip, account: parsed.email, token: request.headers.get('x-turnstile-token') });
       const run = async () => {
         await deps.requestPasswordReset.execute({ email: parsed.email, ipAddress: ip, userAgent });
         return { status: 200, body: successResponse({ message: 'If an account exists with this email, a reset code has been sent.' }) };

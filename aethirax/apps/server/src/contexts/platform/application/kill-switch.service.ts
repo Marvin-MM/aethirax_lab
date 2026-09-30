@@ -17,7 +17,11 @@ import { AuthError, ValidationError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 
 export const KILL_SWITCH_CACHE_TTL_SECONDS = 5;
-const STATIC_KEYS = ['password_login', 'signup', 'passkey_registration', 'otp_email', 'account_api', 'legacy_direct_auth_api'] as const;
+const STATIC_KEYS = [
+  'password_login', 'signup', 'passkey_registration', 'otp_email', 'account_api', 'legacy_direct_auth_api',
+  // §14.1: global elevated-threat switch — engaged, every protected action is challenged.
+  'elevated_threat',
+] as const;
 const KEY_PATTERN = /^(social:[a-z0-9_-]{1,40}|client:[A-Za-z0-9_.:-]{1,128})$/;
 
 export function isValidKillSwitchKey(key: string): boolean {

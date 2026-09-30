@@ -17,6 +17,7 @@ import type { IRecoveryEmailRepository } from '../../identity/ports/recovery-ema
 import type { IAuditLogRepository, IAuditSubjectMapRepository, IRateLimiter, IUserRepository } from '../../../ports/outbound/index.js';
 import { AuthError, RateLimitError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import type { IBotProtection } from '../../platform/ports/bot-protection.port.js';
 
 export interface RequestMeta {
   ipAddress: string;
@@ -44,15 +45,18 @@ export class SecurityReportService {
       audit: IAuditLogRepository;
       rateLimiter: IRateLimiter;
       rate: { perIp: { max: number; windowMs: number }; perEmail: { max: number; windowMs: number } };
+      /** Adaptive Turnstile challenge (§14.1). */
+      bot?: IBotProtection;
     },
   ) {}
 
   // ---------------------------------------------------------------------------
   // "This wasn't me"
   // ---------------------------------------------------------------------------
-  async report(emailInput: string, code: string, meta: RequestMeta): Promise<void> {
+  async report(emailInput: string, code: string, meta: RequestMeta, turnstileToken?: string): Promise<void> {
     const email = emailInput.trim().toLowerCase();
     await this.rateLimit('report', email, meta);
+    await this.deps.bot?.guard('security_report', { ip: meta.ipAddress, account: email, token: turnstileToken ?? null });
 
     // The code may have been sent to the current address, or to an address
     // an attacker has just replaced (open revert window).
@@ -71,6 +75,7 @@ export class SecurityReportService {
     }
     if (!userId) {
       this.auditFailure(current?.id ?? null, 'report', meta);
+      await this.deps.bot?.recordFailure('security_report', meta.ipAddress, email);
       throw new SecurityCodeInvalidError();
     }
 

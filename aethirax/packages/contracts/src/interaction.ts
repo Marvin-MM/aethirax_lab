@@ -129,7 +129,7 @@ export const acceptTermsSchema = z.object({
 });
 export type AcceptTermsRequest = z.infer<typeof acceptTermsSchema>;
 
-export const csrfOnlySchema = z.object({ csrf_token: csrf });
+export const csrfOnlySchema = z.object({ csrf_token: csrf, turnstile_token: z.string().max(4096).optional() });
 export type CsrfOnlyRequest = z.infer<typeof csrfOnlySchema>;
 
 export const logoutConfirmSchema = z.object({
@@ -191,9 +191,9 @@ export const factorReviewSchema = z.object({
 });
 export type FactorReviewRequest = z.infer<typeof factorReviewSchema>;
 
-export const recoveryEmailSchema = z.object({ csrf_token: csrf, email });
+export const recoveryEmailSchema = z.object({ csrf_token: csrf, email, turnstile_token: z.string().max(4096).optional() });
 export type RecoveryEmailRequest = z.infer<typeof recoveryEmailSchema>;
 
 /** "This wasn't me", e-mail revert and recovery cancellation: address + 12-digit code. */
-export const securityCodeSchema = z.object({ email, code: securityCode });
+export const securityCodeSchema = z.object({ email, code: securityCode, turnstile_token: z.string().max(4096).optional() });
 export type SecurityCodeRequest = z.infer<typeof securityCodeSchema>;

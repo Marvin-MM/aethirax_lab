@@ -46,6 +46,7 @@ import { AuditEventType } from '../../../shared/types/index.js';
 import type { InteractionStep, LegalDocumentSummary, SecondFactorMethod } from '@aethirax/contracts';
 import type { RotatedSession } from '../../session/application/rotated-session.js';
 import type { IFeatureGate } from '../../platform/ports/feature-gate.port.js';
+import type { IBotProtection } from '../../platform/ports/bot-protection.port.js';
 
 export interface RequestContext {
   ipAddress: string;
@@ -107,6 +108,8 @@ export class SignInFlow {
       signupEnabled: () => Promise<boolean>;
       /** Kill switches (§14.5); the hosted UI hides disabled options. */
       features?: IFeatureGate;
+      /** Adaptive Turnstile challenge (§14.1). */
+      bot?: IBotProtection;
     },
   ) {}
 
@@ -122,9 +125,16 @@ export class SignInFlow {
   // Transitions
   // ---------------------------------------------------------------------------
 
-  async passwordLogin(state: InteractionState, input: { email: string; password: string; rememberMe: boolean }, ctx: RequestContext): Promise<FlowOutcome> {
+  async passwordLogin(state: InteractionState, input: { email: string; password: string; rememberMe: boolean; turnstileToken?: string }, ctx: RequestContext): Promise<FlowOutcome> {
     await this.deps.features?.assertAvailable('password_login', 'Password sign-in is temporarily unavailable.');
-    const user = await this.deps.passwordAuth.authenticate({ email: input.email, password: input.password, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    await this.deps.bot?.guard('login', { ip: ctx.ipAddress, account: input.email, token: input.turnstileToken ?? null });
+    let user;
+    try {
+      user = await this.deps.passwordAuth.authenticate({ email: input.email, password: input.password, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
+    } catch (err) {
+      if (err instanceof InvalidCredentialsError) await this.deps.bot?.recordFailure('login', ctx.ipAddress, input.email);
+      throw err;
+    }
     if (state.subject && state.subject.userId !== user.id) {
       // A different account than the one this interaction was bound to (e.g. a re-authentication).
       throw new InvalidCredentialsError();
@@ -171,10 +181,11 @@ export class SignInFlow {
 
   async signup(
     state: InteractionState,
-    input: { email: string; password: string; firstName: string; lastName: string; acceptedDocumentIds: string[]; rememberMe: boolean },
+    input: { email: string; password: string; firstName: string; lastName: string; acceptedDocumentIds: string[]; rememberMe: boolean; turnstileToken?: string },
     ctx: RequestContext,
   ): Promise<FlowOutcome> {
     if (!(await this.deps.signupEnabled())) throw new AuthError('Sign-up is temporarily unavailable.', 'FEATURE_DISABLED', 503);
+    await this.deps.bot?.guard('signup', { ip: ctx.ipAddress, account: input.email, token: input.turnstileToken ?? null });
     const email = Email.create(input.email);
     const accepted = await this.deps.legal.assertSignupAcceptance(input.acceptedDocumentIds);
     const decision = acceptNewPassword(input.password, false);
@@ -225,7 +236,8 @@ export class SignInFlow {
     return this.advance(state, ctx);
   }
 
-  async resendEmailCode(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+  async resendEmailCode(state: InteractionState, ctx: RequestContext, turnstileToken?: string): Promise<FlowOutcome> {
+    await this.deps.bot?.guard('otp_resend', { ip: ctx.ipAddress, account: state.subject?.email ?? null, token: turnstileToken ?? null });
     if (state.subject) {
       await this.deps.sendEmailCode.execute({ userId: state.subject.userId, email: state.subject.email, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     }
@@ -350,7 +362,7 @@ export class SignInFlow {
 
   /** The step the user must perform next, or null when the interaction can complete. */
   async nextStep(state: InteractionState, ctx: RequestContext): Promise<InteractionStep | null> {
-    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) return this.loginStep(state);
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) return this.loginStep(state, ctx);
 
     const user = await this.deps.users.findById(state.subject.userId);
     if (!user || !user.isActive) throw new InvalidCredentialsError();
@@ -451,7 +463,7 @@ export class SignInFlow {
     return result;
   }
 
-  private async loginStep(state: InteractionState): Promise<InteractionStep> {
+  private async loginStep(state: InteractionState, ctx?: RequestContext): Promise<InteractionStep> {
     const request = state.authorization?.['request'] as { loginHint?: unknown } | undefined;
     return {
       type: 'show_login',
@@ -462,7 +474,7 @@ export class SignInFlow {
         social: await this.deps.socialProviders.listEnabled(),
       },
       signup_allowed: state.purpose === 'sign_in' || state.purpose === 'authorize' ? await this.deps.signupEnabled() : false,
-      turnstile_required: false,
+      turnstile_required: ctx && this.deps.bot ? await this.deps.bot.challengeRequired('login', ctx.ipAddress) : false,
     };
   }
 

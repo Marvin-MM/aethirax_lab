@@ -158,12 +158,14 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
             verifyMfaChallengeUseCase: container.verifyMfaChallengeUseCase,
             cookies,
             isTrustedProxy,
+            bot: container.botProtection,
           }),
         )
         .use(
           createPasswordRoutes({
             requestPasswordReset: container.requestPasswordResetUseCase,
             idempotency: container.idempotencyStore,
+            bot: container.botProtection,
             confirmPasswordReset: container.confirmPasswordResetUseCase,
             changePassword: container.changePasswordUseCase,
             isTrustedProxy,
@@ -177,6 +179,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
             sendPhoneVerification: container.sendPhoneVerificationUseCase,
             confirmPhoneVerification: container.confirmPhoneVerificationUseCase,
             idempotency: container.idempotencyStore,
+            bot: container.botProtection,
             isTrustedProxy,
           }),
         )

@@ -30,6 +30,7 @@ import type { IRecoveryRequestRepository } from '../../contexts/recovery/ports/r
 import type { SecurityCodeService } from '../../contexts/recovery/application/security-code.service.js';
 import { hasSecondFactor } from '../../contexts/oidc/domain/interaction.js';
 import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
+import type { IBotProtection } from '../../contexts/platform/ports/bot-protection.port.js';
 import {
   PrismaEmailChangeHistoryRepository,
   PrismaSecurityReportRepository,
@@ -81,6 +82,7 @@ export function wireLifecycle(params: {
   cache: ICacheStore;
   grants: IUserGrantRevoker;
   events: IProductEventPublisher;
+  bot: IBotProtection;
 }): LifecycleServices {
   const { env, prisma, users, audit, notifier, sessions, events } = params;
 
@@ -111,6 +113,7 @@ export function wireLifecycle(params: {
       perIp: { max: env.RATE_LIMIT_SECURITY_CODE_IP_MAX, windowMs: 60 * 60 * 1000 },
       perEmail: { max: env.RATE_LIMIT_SECURITY_CODE_EMAIL_MAX, windowMs: 60 * 60 * 1000 },
     },
+    bot: params.bot,
   });
   const recovery = new AccountRecoveryService({
     users,
@@ -129,6 +132,7 @@ export function wireLifecycle(params: {
     notifier,
     audit,
     rateLimiter: params.rateLimiter,
+    bot: params.bot,
     config: {
       waitDays: env.RECOVERY_WAIT_DAYS,
       publicOrigin: env.PUBLIC_ORIGIN,

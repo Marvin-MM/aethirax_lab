@@ -83,6 +83,8 @@ import { PrismaIdempotencyStore } from '../contexts/platform/adapters/persistenc
 import { KillSwitchService } from '../contexts/platform/application/kill-switch.service.js';
 import { PrismaKillSwitchRepository } from '../contexts/platform/adapters/persistence/prisma-kill-switch.repository.js';
 import { KillSwitchedEmailSender } from '../contexts/platform/adapters/kill-switched-email-sender.js';
+import { BotProtectionService } from '../contexts/platform/application/bot-protection.service.js';
+import { TurnstileVerifier } from '../contexts/platform/adapters/turnstile-verifier.js';
 import { AuditChainVerifier } from '../contexts/audit/application/audit-chain-verifier.js';
 import { logger } from './logger.js';
 import { PrismaAuditChainReader } from '../contexts/audit/adapters/persistence/prisma-audit-chain.reader.js';
@@ -159,6 +161,7 @@ export interface Container {
   // Phase 10: audit hash chain, kill switches
   auditChainVerifier: AuditChainVerifier;
   killSwitches: KillSwitchService;
+  botProtection: BotProtectionService;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -241,6 +244,22 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const cacheStore = withBreaker(new RedisCacheStore(redis), redisExec);
   // §14.5: kill switches (Redis-cached, audited).
   const killSwitches = new KillSwitchService(new PrismaKillSwitchRepository(prisma), cacheStore, auditRepo);
+  // §14.1: adaptive bot protection (Turnstile when configured).
+  const botProtection = new BotProtectionService({
+    verifier: env.TURNSTILE_SECRET_KEY
+      ? new TurnstileVerifier({ secretKey: env.TURNSTILE_SECRET_KEY, ...(env.TURNSTILE_VERIFY_URL && { verifyUrl: env.TURNSTILE_VERIFY_URL }) })
+      : null,
+    cache: cacheStore,
+    rateLimiter,
+    features: killSwitches,
+    audit: auditRepo,
+    config: {
+      ipFailureThreshold: env.BOT_IP_FAILURE_THRESHOLD,
+      accountFailureThreshold: env.BOT_ACCOUNT_FAILURE_THRESHOLD,
+      velocityThreshold: env.BOT_VELOCITY_THRESHOLD,
+      fallbackMax: env.BOT_FALLBACK_MAX,
+    },
+  });
   const preAuthTokenStore = withBreaker(new RedisPreAuthTokenStore(redis), redisExec);
   const accountStateService = new AccountStateService(cacheStore, rbacService);
 
@@ -525,6 +544,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     publicOrigin: env.PUBLIC_ORIGIN,
     signupEnabled: () => killSwitches.isAvailable('signup'),
     features: killSwitches,
+    bot: botProtection,
   });
   const oidc = wireOidc({
     env, prisma, redis, redisExec,
@@ -566,6 +586,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     cache: cacheStore,
     grants: oidc.revocation,
     events: events.publisher,
+    bot: botProtection,
   });
   onEmailChanged = (user, oldEmail, newEmail, meta) => lifecycle.reports.recordEmailChange(user, oldEmail, newEmail, meta);
 
@@ -624,6 +645,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     events,
     idempotencyStore,
     killSwitches,
+    botProtection,
     auditChainVerifier: new AuditChainVerifier(new PrismaAuditChainReader(prisma), auditRepo, (message, details) => logger.error({ ...details, alert: 'critical' }, message)),
   };
 }
