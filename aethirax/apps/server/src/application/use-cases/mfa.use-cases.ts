@@ -41,6 +41,8 @@ import type { SessionClass } from '../../contexts/session/domain/session-class.j
 import type { AuthenticationEvent } from '../../contexts/credential/domain/assurance.js';
 import { assertSecondFactorRemovalAllowed } from '../../contexts/credential/domain/password-policy.js';
 import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
+import { assertLegacySecondStepPossible } from '../../contexts/credential/application/legacy-second-factor-guard.js';
+import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
 
 // ---------------------------------------------------------------------------
 // Setup TOTP
@@ -106,6 +108,7 @@ export class ActivateTotpUseCase {
     private readonly cacheStore: ICacheStore,
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: { userId: string; code: string; ipAddress: string; userAgent: string }): Promise<{
@@ -152,13 +155,15 @@ export class ActivateTotpUseCase {
       ),
     );
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.MFA_ACTIVATED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    await this.notifier?.notify({ type: 'totp_added', userId: params.userId, recipients: [user.email], occurredAt: new Date(), eventId: eventId, details: { ipAddress: params.ipAddress } });
 
     return { recoveryCodes };
   }
@@ -174,6 +179,7 @@ export class DisableMfaUseCase {
     private readonly recoveryCodeRepo: IRecoveryCodeRepository,
     private readonly auditRepo: IAuditLogRepository,
     private readonly secondFactors: ISecondFactorInventory,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<void> {
@@ -205,16 +211,19 @@ export class DisableMfaUseCase {
     }
 
     await this.mfaFactorRepo.revokeAllForUser(params.userId);
-    await this.recoveryCodeRepo.deleteAllForUser(params.userId);
+    // Recovery codes back up the remaining passkeys, if any.
+    if (counts.passkeys === 0) await this.recoveryCodeRepo.deleteAllForUser(params.userId);
     await this.userRepo.update(params.userId, { mfaEnabled: false });
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.MFA_DISABLED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    await this.notifier?.notify({ type: 'totp_removed', userId: params.userId, recipients: [user.email], occurredAt: new Date(), eventId: eventId, details: { ipAddress: params.ipAddress } });
   }
 }
 
@@ -227,6 +236,7 @@ export class RegenerateRecoveryCodesUseCase {
     private readonly recoveryCodeRepo: IRecoveryCodeRepository,
     private readonly recoveryCodeHasher: IOtpHasher,
     private readonly auditRepo: IAuditLogRepository,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: { userId: string; ipAddress: string; userAgent: string }): Promise<{ recoveryCodes: string[] }> {
@@ -247,13 +257,15 @@ export class RegenerateRecoveryCodesUseCase {
       ),
     );
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.RECOVERY_CODES_REGENERATED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });
+    await this.notifier?.notify({ type: 'recovery_codes_regenerated', userId: params.userId, recipients: [user.email], occurredAt: new Date(), eventId: eventId, details: { ipAddress: params.ipAddress } });
 
     return { recoveryCodes };
   }
@@ -420,6 +432,7 @@ export class StepUpUseCase {
     private readonly sessions: SessionService,
     private readonly auditRepo: IAuditLogRepository,
     private readonly encryptionKey: KeyLike,
+    private readonly secondFactors?: ISecondFactorInventory,
   ) {}
 
   async execute(params: {
@@ -435,6 +448,7 @@ export class StepUpUseCase {
     if (!user || !user.passwordHash) {
       throw new AuthError('Step-up verification failed.', 'INVALID_CREDENTIALS', 401);
     }
+    await assertLegacySecondStepPossible(this.secondFactors, user);
 
     // Attempt cap on password verification: /auth/step-up only requires a
     // valid session, so without this a stolen session cookie would be an
@@ -486,8 +500,6 @@ export class StepUpUseCase {
           verified = result.valid
             && result.timeStep !== undefined
             && await this.cacheStore.setIfGreater(lastStepKey, result.timeStep, 120);
-          if (verified) {
-          }
         }
       }
 

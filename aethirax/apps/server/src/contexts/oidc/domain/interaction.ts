@@ -59,6 +59,10 @@ export function hasSecondFactor(factors: readonly AuthenticationEvent[]): boolea
   return factors.some((f) => f.method === 'totp' || f.method === 'recovery_code' || f.method === 'passkey');
 }
 
+/**
+ * The user is identified (a sign-in method succeeded). A passkey signs in on
+ * its own: with user verification it is AAL2, without it AAL1 (`pop`).
+ */
 export function hasPrimaryFactor(factors: readonly AuthenticationEvent[]): boolean {
-  return factors.some((f) => f.method === 'password' || f.method === 'federated' || (f.method === 'passkey' && f.userVerified));
+  return factors.some((f) => f.method === 'password' || f.method === 'federated' || f.method === 'passkey');
 }

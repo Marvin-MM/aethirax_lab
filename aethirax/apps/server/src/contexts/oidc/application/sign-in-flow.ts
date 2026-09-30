@@ -26,6 +26,9 @@ import { effectiveFactors, hasPrimaryFactor, hasSecondFactor } from '../domain/i
 import type { InteractionService } from './interaction.service.js';
 import type { PasswordAuthenticator } from '../../credential/application/password-authenticator.js';
 import type { SecondFactorVerifier } from '../../credential/application/second-factor-verifier.js';
+import type { PasskeyService } from '../../credential/application/passkey.service.js';
+import { PasskeyVerificationError } from '../../credential/application/passkey.service.js';
+import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import type { ISecondFactorInventory } from '../../credential/ports/second-factor-inventory.port.js';
 import type { LegalService } from '../../legal/application/legal.service.js';
 import type { SessionService } from '../../session/application/session.service.js';
@@ -73,6 +76,7 @@ export class SignInFlow {
       passwordHasher: IPasswordHasher;
       breachChecker: IBreachChecker;
       secondFactors: SecondFactorVerifier;
+      passkeys: PasskeyService;
       inventory: ISecondFactorInventory;
       recoveryCodes: IRecoveryCodeRepository;
       legal: LegalService;
@@ -105,6 +109,40 @@ export class SignInFlow {
     state.subject = { userId: user.id, email: user.email };
     state.factors = [...state.factors.filter((f) => f.method !== 'password'), { method: 'password' }];
     state.rememberMe = input.rememberMe;
+    return this.advance(state, ctx);
+  }
+
+  /**
+   * WebAuthn options for this interaction: the usernameless login ceremony
+   * (also used for conditional UI) before the user is known, the MFA
+   * ceremony (the user's credentials) once a first factor identified them.
+   */
+  async passkeyOptions(state: InteractionState): Promise<PublicKeyCredentialRequestOptionsJSON> {
+    const identified = state.subject && hasPrimaryFactor(effectiveFactors(state));
+    return identified
+      ? this.deps.passkeys.authenticationOptions('mfa', state.id, state.subject!.userId)
+      : this.deps.passkeys.authenticationOptions('login', state.id, null);
+  }
+
+  /** Usernameless passkey sign-in. Every failure is the same generic error. */
+  async passkeyLogin(state: InteractionState, response: AuthenticationResponseJSON, rememberMe: boolean, ctx: RequestContext): Promise<FlowOutcome> {
+    const verified = await this.deps.passkeys.verifyAuthentication('login', state.id, response, ctx);
+    const user = await this.deps.users.findById(verified.userId);
+    if (!user || !user.isActive) throw new PasskeyVerificationError();
+    if (state.subject && state.subject.userId !== user.id) throw new PasskeyVerificationError();
+    state.subject = { userId: user.id, email: user.email };
+    state.factors = [...state.factors.filter((f) => f.method !== 'passkey'), { method: 'passkey', userVerified: verified.userVerified }];
+    state.rememberMe = rememberMe;
+    void this.deps.audit.create({ id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.MFA_VERIFIED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { method: 'passkey', stage: 'sign_in', userVerified: verified.userVerified } });
+    return this.advance(state, ctx);
+  }
+
+  /** Passkey as the second factor after a password or social sign-in. */
+  async passkeySecondFactor(state: InteractionState, response: AuthenticationResponseJSON, ctx: RequestContext): Promise<FlowOutcome> {
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) throw new AuthError('Sign in first.', 'INTERACTION_STEP_INVALID', 409);
+    const verified = await this.deps.passkeys.verifyAuthentication('mfa', state.id, response, ctx);
+    if (verified.userId !== state.subject.userId) throw new PasskeyVerificationError();
+    state.factors.push({ method: 'passkey', userVerified: verified.userVerified });
     return this.advance(state, ctx);
   }
 
@@ -303,7 +341,7 @@ export class SignInFlow {
     return {
       type: 'show_login',
       login_hint: typeof request?.loginHint === 'string' ? request.loginHint : null,
-      methods: { password: true, passkey: false, social: await this.deps.socialProviders.listEnabled() },
+      methods: { password: true, passkey: true, social: await this.deps.socialProviders.listEnabled() },
       signup_allowed: state.purpose === 'sign_in' || state.purpose === 'authorize' ? await this.deps.signupEnabled() : false,
       turnstile_required: false,
     };

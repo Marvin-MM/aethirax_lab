@@ -53,6 +53,9 @@ export const ERROR_CODES = [
   'INTERACTION_NOT_FOUND',
   'INTERACTION_STEP_INVALID',
   'UNMET_AUTHENTICATION_REQUIREMENTS',
+  // Phase 5+: passkeys
+  'PASSKEY_VERIFICATION_FAILED',
+  'PASSKEY_SIGN_IN_REQUIRED',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

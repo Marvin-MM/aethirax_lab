@@ -30,6 +30,8 @@ import { bestEffort } from '../shared/best-effort.js';
 import type { SessionService } from '../../contexts/session/application/session.service.js';
 import type { RbacService } from '../services/rbac.service.js';
 import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../shared/constants.js';
+import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
+import { assertLegacySecondStepPossible } from '../../contexts/credential/application/legacy-second-factor-guard.js';
 
 interface OAuthStateData {
   codeVerifier: string;
@@ -110,6 +112,7 @@ export class OAuthCallbackUseCase {
     private readonly providerFactory: (provider: OAuthProvider) => IOAuthProvider,
     private readonly preAuthTokenStore?: IPreAuthTokenStore,
     private readonly rbac?: RbacService,
+    private readonly secondFactors?: ISecondFactorInventory,
   ) {}
 
   async execute(params: {
@@ -253,6 +256,7 @@ export class OAuthCallbackUseCase {
       throw new AuthError('This account has been deactivated.', 'ACCOUNT_DEACTIVATED', 403);
     }
 
+    await assertLegacySecondStepPossible(this.secondFactors, user);
     bestEffort(this.userRepo.update(user.id, { lastLoginAt: new Date() }));
 
     if (user.mfaEnabled) {

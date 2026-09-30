@@ -104,6 +104,13 @@ export const AuditEventType = {
   SIGNING_KEY_PROMOTED: 'signing_key_promoted',
   SIGNING_KEY_RETIRED: 'signing_key_retired',
   SIGNING_KEY_EMERGENCY_ROTATION: 'signing_key_emergency_rotation',
+  // --- Phase 5: passkeys ---
+  PASSKEY_ADDED: 'passkey_added',
+  PASSKEY_RENAMED: 'passkey_renamed',
+  PASSKEY_REMOVED: 'passkey_removed',
+  PASSKEY_AUTHENTICATION_FAILED: 'passkey_authentication_failed',
+  PASSKEY_COUNTER_ANOMALY: 'security.passkey_counter_anomaly',
+  TOTP_REMOVED: 'totp_removed',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

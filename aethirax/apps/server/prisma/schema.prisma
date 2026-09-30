@@ -35,11 +35,9 @@ enum VerificationType {
   recovery_email
 }
 
+/// Passkeys live in webauthn_credentials (§9.1), not here.
 enum MfaFactorType {
   totp
-  // Schema scaffold only (Priority 11) — the committed next security phase
-  // for this financial-adjacent platform. No ceremony code exists yet.
-  webauthn
 }
 
 enum MfaFactorStatus {
@@ -148,6 +146,7 @@ model User {
   email_verifications EmailVerification[]
   phone_verifications PhoneVerification[]
   mfa_factors         UserMfaFactor[]
+  webauthn_credentials WebAuthnCredential[]
   recovery_codes      UserRecoveryCode[]
   recovery_email      UserRecoveryEmail?
   oauth_grants        OAuthGrant[]
@@ -232,13 +231,38 @@ model PhoneVerification {
 // user_mfa_factors — TOTP (active) and WebAuthn (schema scaffold only)
 // ---------------------------------------------------------------------------
 
+/// Passkeys (§9.1). Discoverable credentials registered with attestation "none".
+model WebAuthnCredential {
+  id              String    @id @default(uuid()) @db.Uuid
+  user_id         String    @db.Uuid
+  /// base64url credential ID (unique across all users).
+  credential_id   String    @unique @db.VarChar(1400)
+  /// COSE public key.
+  public_key      Bytes
+  sign_count      BigInt    @default(0)
+  transports      String[]
+  aaguid          String?   @db.VarChar(36)
+  /// Backup flags: eligible + state = a synced (multi-device) passkey.
+  backup_eligible Boolean   @default(false)
+  backup_state    Boolean   @default(false)
+  /// User-editable label.
+  device_name     String    @db.VarChar(100)
+  created_at      DateTime  @default(now()) @db.Timestamptz
+  last_used_at    DateTime? @db.Timestamptz
+  revoked_at      DateTime? @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, revoked_at])
+  @@map("webauthn_credentials")
+}
+
 model UserMfaFactor {
   id                 String           @id @default(uuid()) @db.Uuid
   user_id            String           @db.Uuid
   type               MfaFactorType
   status             MfaFactorStatus  @default(pending)
   secret_encrypted   String?          // AES-256-GCM, TOTP secret only
-  webauthn_credential Json?           // Scaffold only — no ceremony code yet
   label              String?          @db.VarChar(100)
   created_at         DateTime         @default(now()) @db.Timestamptz
   activated_at       DateTime?        @db.Timestamptz

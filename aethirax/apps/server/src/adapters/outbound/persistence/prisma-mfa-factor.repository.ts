@@ -11,7 +11,7 @@ export class PrismaMfaFactorRepository implements IMfaFactorRepository {
   async create(input: {
     id: string;
     userId: string;
-    type: 'totp' | 'webauthn';
+    type: 'totp';
     secretEncrypted: string;
     expiresAt: Date;
   }): Promise<MfaFactorRecord> {
@@ -89,7 +89,7 @@ export class PrismaMfaFactorRepository implements IMfaFactorRepository {
     return {
       id: record.id,
       userId: record.user_id,
-      type: record.type as 'totp' | 'webauthn',
+      type: record.type as 'totp',
       status: record.status as 'pending' | 'active' | 'revoked',
       secretEncrypted: record.secret_encrypted,
       label: record.label,

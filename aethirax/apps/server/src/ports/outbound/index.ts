@@ -381,7 +381,7 @@ export interface ICacheStore {
 // ---------------------------------------------------------------------------
 // MFA Factors (Priority 11)
 // ---------------------------------------------------------------------------
-export type MfaFactorType = 'totp' | 'webauthn';
+export type MfaFactorType = 'totp';
 export type MfaFactorStatus = 'pending' | 'active' | 'revoked';
 
 export interface MfaFactorRecord {

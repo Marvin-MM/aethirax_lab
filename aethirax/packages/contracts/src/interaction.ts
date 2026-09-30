@@ -128,3 +128,36 @@ export const logoutConfirmSchema = z.object({
   all_apps: z.boolean().default(false),
 });
 export type LogoutConfirmRequest = z.infer<typeof logoutConfirmSchema>;
+
+// ---------------------------------------------------------------------------
+// Passkeys (§9). WebAuthn JSON payloads are verified by the server; the
+// schema only bounds their size and shape.
+// ---------------------------------------------------------------------------
+const webauthnResponse = z.object({
+  id: z.string().min(1).max(1400),
+  rawId: z.string().min(1).max(1400),
+  type: z.literal('public-key'),
+  response: z.record(z.string(), z.unknown()),
+  clientExtensionResults: z.record(z.string(), z.unknown()).default({}),
+  authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
+}).passthrough();
+
+export const passkeyLoginSchema = z.object({
+  csrf_token: csrf,
+  response: webauthnResponse,
+  remember_me: z.boolean().default(false),
+});
+export type PasskeyLoginRequest = z.infer<typeof passkeyLoginSchema>;
+
+export const passkeyAssertionSchema = z.object({
+  csrf_token: csrf,
+  response: webauthnResponse,
+});
+export type PasskeyAssertionRequest = z.infer<typeof passkeyAssertionSchema>;
+
+export const passkeyRegistrationSchema = z.object({
+  csrf_token: csrf,
+  response: webauthnResponse,
+  device_name: z.string().trim().max(100).optional(),
+});
+export type PasskeyRegistrationRequest = z.infer<typeof passkeyRegistrationSchema>;

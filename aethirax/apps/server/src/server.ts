@@ -25,6 +25,7 @@ import { resolveKeyRing } from './shared/crypto/key-ring.js';
 import { createLegacyApiPlugin } from './adapters/inbound/http/middleware/legacy-api.middleware.js';
 import { createInteractionApi } from './contexts/oidc/adapters/http/interaction-api.js';
 import { createOidcRoutes, OIDC_PATH_PREFIXES } from './contexts/oidc/adapters/http/oidc-routes.js';
+import { createAccountPortalApi } from './contexts/account/adapters/http/account-portal-api.js';
 import { createResendWebhookRoutes } from './adapters/inbound/http/routes/resend-webhook.routes.js';
 import { getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
 
@@ -222,6 +223,24 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
     interactionTtlSeconds: env.INTERACTION_TTL_SECONDS,
     logout: container.oidc.logout,
     clients: container.oidc.clients,
+    accountPortal: (authenticateCaller) => createAccountPortalApi({
+      authenticateCaller,
+      cookies: container.sessionCookies,
+      validateCookie: container.validateSessionCookieUseCase,
+      sessions: container.sessionService,
+      users: container.userRepo,
+      csrfKeyRing: container.csrfKeyRing,
+      passkeys: container.passkeyService,
+      inventory: container.secondFactorInventory,
+      recoveryCodes: container.recoveryCodeRepo,
+      stepUp: container.stepUpUseCase,
+      setupTotp: container.setupTotpUseCase,
+      activateTotp: container.activateTotpUseCase,
+      disableTotp: container.disableMfaUseCase,
+      regenerateRecoveryCodes: container.regenerateRecoveryCodesUseCase,
+      audit: container.auditRepo,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as unknown as Elysia<any>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   }) as unknown as Elysia<any>;
 }

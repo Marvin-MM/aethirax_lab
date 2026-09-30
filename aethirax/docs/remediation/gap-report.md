@@ -168,7 +168,20 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | §8.13 test list | present | `tests/integration/phase4-oidc.test.ts`, `tests/unit/contexts/oidc-domain.test.ts` |
 
 ### 2.5 Phase 5: passkeys (§9)
-Missing (only a `webauthn` enum value and a JSON column were scaffolded).
+| Requirement | Status | Where |
+|---|---|---|
+| `@simplewebauthn/server` pinned (13.3.3), verified on Bun | present | `apps/server/package.json` |
+| `webauthn_credentials` table (credential ID, COSE key, counter, transports, AAGUID, backup flags, device name, last used, revoked); scaffold removed from `user_mfa_factors` | present | migration `20260930020000_p5_passkeys` |
+| RP ID = exact Aethirax host, expected origin = public origin; challenges in Redis (5 min, GETDEL), bound to interaction/session and user | present | `contexts/credential/application/passkey.service.ts`, `adapters/persistence/redis-webauthn-challenge.store.ts` |
+| Registration: step-up (or a fresh post-signup session), `residentKey: required`, UV preferred, attestation none, existing credentials excluded | present | account portal `POST /account/passkeys/registration[/options]` |
+| Usernameless login (empty `allowCredentials`, conditional-UI capable), generic failures | present | `SignInFlow.passkeyOptions/passkeyLogin`, Interaction API `/passkey/options`, `/login/passkey` |
+| Passkey as second factor; step-up with UV required | present | `/mfa/passkey`, portal `/step-up/passkey` |
+| UV → AAL2 (`pop`,`mfa`); no UV → AAL1 (`pop`) | present | `credential/domain/assurance.ts` |
+| Sign counter recorded; no hard failure; anomaly only when an increasing counter goes backwards | present | `credential/domain/passkey.ts` (`evaluateSignCount`) |
+| Passkeys count as second factors (§6.1/6.2); last-factor rule on revoke | present | `PrismaSecondFactorInventory`, `PasskeyService.revoke` |
+| Management: list (synced vs device-bound), rename, revoke (step-up); TOTP setup (server-rendered QR) / remove; recovery codes regenerate (step-up, shown once); all audited + notified | present | `contexts/account/adapters/http/account-portal-api.ts`, `mfa.use-cases.ts` |
+| Legacy password API cannot downgrade passkey-only accounts | present | `credential/application/legacy-second-factor-guard.ts` (`PASSKEY_SIGN_IN_REQUIRED`) |
+| §9.4 tests (software authenticator: UV required vs preferred, wrong origin / RP ID, challenge reuse, counter, enumeration safety) | present | `tests/helpers/soft-authenticator.ts`, `tests/integration/phase5-passkeys.test.ts`, `tests/unit/contexts/passkey-domain.test.ts` |
 
 ### 2.6 Phase 6: account lifecycle (§10)
 | Requirement | Status |
@@ -231,7 +244,7 @@ The user confirmed that no production users exist. The migration history was the
 | 2 | `20260929020000_p2_identity_legal`: users lifecycle columns (`status`, `credential_reset_required`, `deletion_scheduled_at`, `hard_delete_after`, `is_staff_admin`, `password_requires_second_factor`, `password_changed_at`); `user_recovery_emails`, `legal_documents`, `terms_acceptances` (append-only); `audit_logs.event_type` converted in place to VARCHAR | none |
 | 3 | none (Redis-only session model; keys `sess:{sha256}`, `sess_h:{handle}`) | Legacy cookie name/format accepted and re-issued; legacy `session:{id}` records migrated on use (`SESSION_LEGACY_RECORD_MIGRATION`, remove after one absolute lifetime, 30 d) |
 | 4 | `20260930010000_p4_oidc_provider`: OAuth client registry, grants, refresh tokens, signing keys; `email_outbox` renamed in place to `outbox_events` (`kind`, `event_id`, `dead_letter`) | none |
-| 5 | `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` | none |
+| 5 | `20260930020000_p5_passkeys`: `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` and the `webauthn` factor type (scaffold rows, which could never hold a usable credential, are deleted first) | none |
 | 6 | `account_recovery_requests`, `security_reports`, `security_report_codes`, `email_change_history` | none |
 | 8 | `webhook_subscriptions`, `webhook_deliveries` (the outbox was generalised in Phase 4) | none |
 | 10 | `idempotency_keys`, `kill_switches`, audit `seq`/`prev_hash`/`entry_hash` | none |
@@ -247,6 +260,7 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-09-30 | 5 | Passkeys: registration, usernameless login, second factor, UV step-up, counter policy, management in the account portal (`/internal/interaction/v1/account/*`: security view, step-up, passkeys, TOTP with server-rendered QR, recovery codes). TOTP added/removed and recovery-code regeneration now send security notifications. Legacy contract note: a passkey-only account gets `403 PASSKEY_SIGN_IN_REQUIRED` from the legacy password login, legacy social login and legacy step-up (it could otherwise be downgraded to password-only); disabling TOTP keeps recovery codes while passkeys remain |
 | 2026-09-30 | 4 | OIDC provider on `jose` (ADR 0005): discovery, JWKS, authorize, token (code + refresh rotation/grace/reuse), userinfo, introspection, revocation, RP-initiated logout with hosted confirmation, back-channel logout tokens via the generalised outbox, signing-key lifecycle, client registration + dev seed. SSO session revocation now cascades to OIDC grants. A same-user re-authentication (step-up, prompt=login, max_age) keeps the session handle and rotates the cookie secret. No legacy contract changes |
 | 2026-09-30 | 3 | Session v2 (secret/handle split, classes, `__Host-` Lax cookies, device/geo, rotation, legacy record migration), interactions bound to the browser, private Interaction API with the hosted sign-in state machine, shared PasswordAuthenticator/SecondFactorVerifier, legacy API deprecation headers + usage metering + `LEGACY_DIRECT_AUTH_API_ENABLED`. Legacy contract notes: `GET /sessions` now returns public handles and masked IPs; legacy session cookies are browser-session cookies unless "remember me" |
 | 2026-09-29 | 2 | Identity/credential model: assurance (acr/amr) domain, second-factor-aware password policy, recovery e-mail, legal documents, provider registry, staff-admin flag, security-notification foundation. Migration drift check added (`bun run db:check-drift`) |

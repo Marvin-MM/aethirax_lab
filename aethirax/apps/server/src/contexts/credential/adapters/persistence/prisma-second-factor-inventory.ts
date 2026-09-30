@@ -5,8 +5,10 @@ export class PrismaSecondFactorInventory implements ISecondFactorInventory {
   constructor(private readonly prisma: PrismaClientType) {}
 
   async count(userId: string): Promise<SecondFactorCounts> {
-    const totp = await this.prisma.userMfaFactor.count({ where: { user_id: userId, type: 'totp', status: 'active' } });
-    // Passkeys are added in Phase 5 (webauthn_credentials).
-    return { totp, passkeys: 0 };
+    const [totp, passkeys] = await Promise.all([
+      this.prisma.userMfaFactor.count({ where: { user_id: userId, type: 'totp', status: 'active' } }),
+      this.prisma.webAuthnCredential.count({ where: { user_id: userId, revoked_at: null } }),
+    ]);
+    return { totp, passkeys };
   }
 }

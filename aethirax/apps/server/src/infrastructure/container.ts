@@ -4,7 +4,7 @@
  * No IoC framework — just plain TypeScript factories.
  */
 import type { Env } from './config/env.js';
-import type { IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender } from '../ports/outbound/index.js';
+import type { IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender, IUserRepository, IRecoveryCodeRepository } from '../ports/outbound/index.js';
 import { getPrismaClient } from '../adapters/outbound/persistence/prisma-client.js';
 import { PrismaUserRepository } from '../adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaOAuthAccountRepository } from '../adapters/outbound/persistence/prisma-oauth-account.repository.js';
@@ -78,6 +78,9 @@ import { InteractionService } from '../contexts/oidc/application/interaction.ser
 import { SignInFlow } from '../contexts/oidc/application/sign-in-flow.js';
 import { RedisInteractionStore } from '../contexts/oidc/adapters/persistence/redis-interaction.store.js';
 import { wireOidc, type OidcServices } from './wiring/oidc.js';
+import { PasskeyService } from '../contexts/credential/application/passkey.service.js';
+import { PrismaPasskeyRepository } from '../contexts/credential/adapters/persistence/prisma-passkey.repository.js';
+import { RedisWebAuthnChallengeStore } from '../contexts/credential/adapters/persistence/redis-webauthn-challenge.store.js';
 import type Redis from 'ioredis';
 
 export interface Container {
@@ -125,7 +128,10 @@ export interface Container {
   signInFlow: SignInFlow;
   passwordAuthenticator: PasswordAuthenticator;
   secondFactorVerifier: SecondFactorVerifier;
+  passkeyService: PasskeyService;
   internalApiKeyRing: KeyLike;
+  userRepo: IUserRepository;
+  recoveryCodeRepo: IRecoveryCodeRepository;
   // Phase 4: OIDC provider
   oidc: OidcServices;
   // Sessions
@@ -338,6 +344,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       ipAccountRateWindowMs: env.RATE_LIMIT_LOGIN_IP_ACCOUNT_WINDOW_MS,
     },
     rbacService,
+    secondFactorInventory,
   );
 
   const logoutUseCase = new LogoutUseCase(sessionService, auditRepo);
@@ -371,7 +378,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
 
   const oauthCallbackUseCase = new OAuthCallbackUseCase(
     userRepo, oauthAccountRepo, sessionService, auditRepo, cacheStore, oauthProviderFactory,
-    preAuthTokenStore, rbacService,
+    preAuthTokenStore, rbacService, secondFactorInventory,
   );
 
   const sendPhoneVerificationUseCase = new SendPhoneVerificationUseCase(
@@ -399,17 +406,17 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     userRepo, mfaFactorRepo, totpService, auditRepo, totpEncryptionKeyRing,
   );
   const activateTotpUseCase = new ActivateTotpUseCase(
-    userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, auditRepo, totpEncryptionKeyRing,
+    userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, cacheStore, auditRepo, totpEncryptionKeyRing, securityNotifier,
   );
-  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo, secondFactorInventory);
-  const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo);
+  const disableMfaUseCase = new DisableMfaUseCase(userRepo, mfaFactorRepo, recoveryCodeRepo, auditRepo, secondFactorInventory, securityNotifier);
+  const regenerateRecoveryCodesUseCase = new RegenerateRecoveryCodesUseCase(userRepo, recoveryCodeRepo, recoveryCodeHasher, auditRepo, securityNotifier);
   const verifyMfaChallengeUseCase = new VerifyMfaChallengeUseCase(
     userRepo, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher, preAuthTokenStore,
     cacheStore, sessionService, auditRepo, totpEncryptionKeyRing,
   );
   const stepUpUseCase = new StepUpUseCase(
     userRepo, passwordHasher, mfaFactorRepo, recoveryCodeRepo, totpService, recoveryCodeHasher,
-    cacheStore, sessionService, auditRepo, totpEncryptionKeyRing,
+    cacheStore, sessionService, auditRepo, totpEncryptionKeyRing, secondFactorInventory,
   );
 
   // --- Phase 2: identity & legal ---
@@ -433,6 +440,16 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     csrfKeyRing,
     env.INTERACTION_TTL_SECONDS,
   );
+  // --- Phase 5: passkeys ---
+  const passkeyService = new PasskeyService({
+    passkeys: new PrismaPasskeyRepository(prisma),
+    challenges: withBreaker(new RedisWebAuthnChallengeStore(redis), redisExec),
+    users: userRepo,
+    inventory: secondFactorInventory,
+    notifier: securityNotifier,
+    audit: auditRepo,
+    config: { rpId: new URL(env.PUBLIC_ORIGIN).hostname, rpName: env.WEBAUTHN_RP_NAME, origin: env.PUBLIC_ORIGIN },
+  });
   const signInFlow = new SignInFlow({
     interactions: interactionService,
     users: userRepo,
@@ -440,6 +457,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     passwordHasher,
     breachChecker,
     secondFactors: secondFactorVerifier,
+    passkeys: passkeyService,
     inventory: secondFactorInventory,
     recoveryCodes: recoveryCodeRepo,
     legal: legalService,
@@ -495,7 +513,8 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     setupTotpUseCase, activateTotpUseCase, disableMfaUseCase, regenerateRecoveryCodesUseCase,
     verifyMfaChallengeUseCase, stepUpUseCase,
     recoveryEmailService, legalService, securityNotifier, socialProviders, secondFactorInventory, staffAdminRepo,
-    interactionService, signInFlow, passwordAuthenticator, secondFactorVerifier, internalApiKeyRing,
+    interactionService, signInFlow, passwordAuthenticator, secondFactorVerifier, passkeyService, internalApiKeyRing,
+    userRepo, recoveryCodeRepo,
     oidc,
   };
 }

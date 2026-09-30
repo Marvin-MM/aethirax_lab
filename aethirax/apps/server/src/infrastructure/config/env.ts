@@ -157,6 +157,8 @@ const envSchema = z.object({
   // headers are accepted only from this identity.
   WEB_APP_IDENTITY: z.string().min(1).default('web'),
   INTERACTION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  // Passkeys (§9): RP ID = the PUBLIC_ORIGIN host; this is the display name.
+  WEBAUTHN_RP_NAME: z.string().min(1).max(64).default('Aethirax'),
 
   // ---- OIDC provider (§8) --------------------------------------------------------
   // Key-encryption key for signing keys at rest (AES-256-GCM, 64 hex chars).

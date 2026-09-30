@@ -23,6 +23,8 @@ import {
   csrfOnlySchema,
   logoutConfirmSchema,
   mfaSchema,
+  passkeyAssertionSchema,
+  passkeyLoginSchema,
   passwordLoginSchema,
   signupSchema,
   startInteractionSchema,
@@ -41,6 +43,7 @@ import type { ValidateSessionCookieUseCase } from '../../../../application/use-c
 import type { InteractionService } from '../../application/interaction.service.js';
 import type { FlowOutcome, RequestContext, SignInFlow } from '../../application/sign-in-flow.js';
 import type { InteractionState } from '../../domain/interaction.js';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { LogoutService } from '../../application/logout.service.js';
 import type { IClientRepository } from '../../ports/oidc.ports.js';
 
@@ -57,6 +60,9 @@ export interface InteractionApiDeps {
   interactionTtlSeconds: number;
   logout: LogoutService;
   clients: IClientRepository;
+  /** Mounts the account portal routes; receives the caller authentication check. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  accountPortal?: (authenticateCaller: (request: Request) => void) => Elysia<any>;
 }
 
 type Ctx = { request: Request; set: { headers: Record<string, unknown>; status?: number | string }; body: unknown; params: Record<string, string> };
@@ -137,8 +143,8 @@ export function createInteractionApi(deps: InteractionApiDeps) {
       authenticate(request);
     })
     .group('/internal/interaction/v1', (app) => app
-      .post('/interactions', async (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(startInteractionSchema, ctx.body);
         const { state, bindingSecret: secret } = await interactions.start({
           purpose: input.purpose,
@@ -149,8 +155,8 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         const rc = await context(ctx);
         return respond(ctx, state, await signIn.advance(state, rc));
       })
-      .get('/interactions/:id', async (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .get('/interactions/:id', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
         if (state.purpose === 'logout') {
           const client = await deps.logout.clientFor(state);
@@ -161,8 +167,8 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         // the e-mail verified in another tab) and completes it when possible.
         return respond(ctx, state, await signIn.advance(state, rc));
       })
-      .post('/interactions/:id/logout', async (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/logout', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(logoutConfirmSchema, ctx.body);
         const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
         interactions.assertCsrf(state, input.csrf_token);
@@ -172,14 +178,32 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         setBindingCookie(ctx, '', 0);
         return view(state, { type: 'redirect', location });
       })
-      .post('/interactions/:id/login/password', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/login/password', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(passwordLoginSchema, ctx.body);
         return withInteraction(ctx, passwordLoginSchema, (state, rc) =>
           signIn.passwordLogin(state, { email: input.email, password: input.password, rememberMe: input.remember_me }, rc));
       })
-      .post('/interactions/:id/signup', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/passkey/options', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        interactions.assertCsrf(state, parse(csrfOnlySchema, ctx.body).csrf_token);
+        return { interaction_id: state.id, options: await signIn.passkeyOptions(state) };
+      })
+      .post('/interactions/:id/login/passkey', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(passkeyLoginSchema, ctx.body);
+        return withInteraction(ctx, passkeyLoginSchema, (state, rc) =>
+          signIn.passkeyLogin(state, input.response as unknown as AuthenticationResponseJSON, input.remember_me, rc));
+      })
+      .post('/interactions/:id/mfa/passkey', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(passkeyAssertionSchema, ctx.body);
+        return withInteraction(ctx, passkeyAssertionSchema, (state, rc) =>
+          signIn.passkeySecondFactor(state, input.response as unknown as AuthenticationResponseJSON, rc));
+      })
+      .post('/interactions/:id/signup', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(signupSchema, ctx.body);
         return withInteraction(ctx, signupSchema, (state, rc) => signIn.signup(state, {
           email: input.email,
@@ -190,27 +214,27 @@ export function createInteractionApi(deps: InteractionApiDeps) {
           rememberMe: input.remember_me,
         }, rc));
       })
-      .post('/interactions/:id/verify-email', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/verify-email', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(verifyCodeSchema, ctx.body);
         return withInteraction(ctx, verifyCodeSchema, (state, rc) => signIn.verifyEmail(state, input.code, rc));
       })
-      .post('/interactions/:id/verify-email/resend', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/verify-email/resend', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.resendEmailCode(state, rc));
       })
-      .post('/interactions/:id/mfa', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/mfa', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(mfaSchema, ctx.body);
         return withInteraction(ctx, mfaSchema, (state, rc) => signIn.secondFactor(state, { method: input.method, code: input.code }, rc));
       })
-      .post('/interactions/:id/terms', (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .post('/interactions/:id/terms', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(acceptTermsSchema, ctx.body);
         return withInteraction(ctx, acceptTermsSchema, (state, rc) => signIn.acceptTerms(state, input.document_ids, rc));
       })
-      .delete('/interactions/:id', async (raw) => {
-        const ctx = raw as unknown as Ctx;
+      .delete('/interactions/:id', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
         const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
         interactions.assertCsrf(state, parse(csrfOnlySchema, ctx.body).csrf_token);
         await interactions.finish(state.id);
@@ -218,6 +242,8 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         return { success: true };
       }),
     )
+    // Account portal (`/internal/interaction/v1/account/*`), same caller authentication.
+    .use(deps.accountPortal ? deps.accountPortal(authenticate) : new Elysia({ name: 'account-portal-disabled' }))
     .all('*', ({ set }) => {
       set.status = 404;
       return { success: false, error: { code: 'NOT_FOUND', message: 'Route not found' } };

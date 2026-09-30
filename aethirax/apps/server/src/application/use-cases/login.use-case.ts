@@ -22,6 +22,8 @@ import type { UserProfile } from '../../shared/types/index.js';
 import { toPublicUser } from '../mappers/public-user.mapper.js';
 import type { RbacService } from '../services/rbac.service.js';
 import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../shared/constants.js';
+import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
+import { assertLegacySecondStepPossible } from '../../contexts/credential/application/legacy-second-factor-guard.js';
 
 export interface LoginInput {
   email: string;
@@ -52,12 +54,14 @@ export class LoginUseCase {
     private readonly preAuthTokenStore: IPreAuthTokenStore,
     config: PasswordAuthenticationConfig,
     private readonly rbac: RbacService,
+    private readonly secondFactors?: ISecondFactorInventory,
   ) {
     this.authenticator = new PasswordAuthenticator(userRepo, passwordHasher, auditRepo, loginTracker, rateLimiter, config);
   }
 
   async execute(input: LoginInput): Promise<LoginOutput> {
     const user = await this.authenticator.authenticate(input);
+    await assertLegacySecondStepPossible(this.secondFactors, user);
 
     // Priority 11: password alone is not enough for an MFA-enabled account.
     // Issue a pre-auth challenge instead of a real session — the pre-auth
