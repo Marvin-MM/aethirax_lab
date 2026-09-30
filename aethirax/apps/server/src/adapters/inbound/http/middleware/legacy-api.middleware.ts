@@ -27,9 +27,14 @@ export function isLegacyDirectLoginPath(path: string): boolean {
   return DIRECT_LOGIN_ROUTES.some((pattern) => pattern.test(path));
 }
 
-export function createLegacyApiPlugin(params: { enabled: boolean; migrationGuideUrl: string }) {
+export function createLegacyApiPlugin(params: {
+  enabled: boolean;
+  migrationGuideUrl: string;
+  /** Kill switches (§14.5): `legacy_direct_auth_api`, `social:<provider>`. */
+  isEngaged?: (key: string) => Promise<boolean>;
+}) {
   return new Elysia({ name: 'legacy-api' })
-    .onRequest(({ request, set }) => {
+    .onRequest(async ({ request, set }) => {
       const path = new URL(request.url).pathname;
       if (!path.startsWith('/api/v1/')) return undefined;
       set.headers['Deprecation'] = `@${DEPRECATED_AT}`;
@@ -42,6 +47,13 @@ export function createLegacyApiPlugin(params: { enabled: boolean; migrationGuide
           success: false,
           error: { code: 'FEATURE_DISABLED', message: 'This sign-in API has been retired. Use the Aethirax OpenID Connect flow.' },
         };
+      }
+      if (params.isEngaged && isLegacyDirectLoginPath(path)) {
+        const provider = /^\/api\/v1\/auth\/oauth\/([^/]+)\/(authorize|callback)$/.exec(path)?.[1];
+        if (await params.isEngaged('legacy_direct_auth_api') || (provider && await params.isEngaged(`social:${provider}`))) {
+          set.status = 503;
+          return { success: false, error: { code: 'FEATURE_DISABLED', message: 'This sign-in method is temporarily unavailable.' } };
+        }
       }
       return undefined;
     });

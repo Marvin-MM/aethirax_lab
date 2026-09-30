@@ -33,6 +33,7 @@ import type { IAuditLogRepository, IUserRepository } from '../../../ports/outbou
 import { AuthError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 import { randomToken, sha256 } from './token-issuer.js';
+import type { IFeatureGate } from '../../platform/ports/feature-gate.port.js';
 
 export type AuthorizeOutcome =
   | { kind: 'error_page'; error: string; description: string }
@@ -66,6 +67,8 @@ export class AuthorizationService {
       notifier: ISecurityNotifier;
       audit: IAuditLogRepository;
       config: AuthorizationConfig;
+      /** Kill switch `client:<id>` (§14.5). */
+      features?: IFeatureGate;
     },
   ) {}
 
@@ -82,6 +85,9 @@ export class AuthorizationService {
     const oauthClient = validation.client;
     const fail = (error: string, description: string): AuthorizeOutcome =>
       ({ kind: 'redirect', location: this.errorRedirect(request.redirectUri, request.state, error, description) });
+    if (this.deps.features && !(await this.deps.features.isAvailable(`client:${oauthClient.clientId}`))) {
+      return fail('temporarily_unavailable', 'This application is temporarily unavailable.');
+    }
 
     // ---- Current SSO session (and id_token_hint consistency) ----
     let session = await this.currentSession(browser.currentSessionSecret);

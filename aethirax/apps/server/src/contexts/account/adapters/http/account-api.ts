@@ -20,6 +20,7 @@ import type { IRateLimiter } from '../../../../ports/outbound/index.js';
 import { AuthError } from '../../../../shared/errors/index.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import { logger } from '../../../../infrastructure/logger.js';
+import type { IFeatureGate } from '../../../platform/ports/feature-gate.port.js';
 
 export const ACCOUNT_API_PREFIX = '/api/account/v1';
 /** §11.3: revocations need an authentication within the last 12 hours. */
@@ -33,6 +34,8 @@ export interface AccountApiDeps {
   rateLimiter: IRateLimiter;
   limits: { perUserPerMinute: number; perClientPerMinute: number };
   isTrustedProxy: (ip: string) => boolean;
+  /** Kill switches `account_api` and `client:<id>` (§14.5). */
+  features?: IFeatureGate;
 }
 
 class BearerChallenge extends Error {
@@ -58,6 +61,9 @@ type Ctx = { request: Request; params: Record<string, string>; query: Record<str
 export function createAccountApi(deps: AccountApiDeps) {
   async function authorize(ctx: Ctx, scope: AccountApiScope, opts: { recentAuth?: boolean } = {}): Promise<AccountCaller> {
     if (!deps.resource) throw new BearerChallenge(404, {}, { error: 'not_found', error_description: 'The Account API is not enabled.' });
+    if (deps.features && !(await deps.features.isAvailable('account_api'))) {
+      throw new BearerChallenge(503, {}, { error: 'temporarily_unavailable', error_description: 'The Account API is temporarily unavailable.' });
+    }
     const header = ctx.request.headers.get('authorization') ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!token) throw new BearerChallenge(401, {}, { error: 'invalid_request', error_description: 'Bearer token required.' });
@@ -74,6 +80,9 @@ export function createAccountApi(deps: AccountApiDeps) {
     }
     const clientId = String(claims['client_id']);
     const userId = verified.user.id;
+    if (deps.features && !(await deps.features.isAvailable(`client:${clientId}`))) {
+      throw new BearerChallenge(503, {}, { error: 'temporarily_unavailable', error_description: 'This application is temporarily unavailable.' });
+    }
 
     const [perUser, perClient] = await Promise.all([
       deps.rateLimiter.check(`account-api:user:${userId}`, deps.limits.perUserPerMinute, 60_000),
@@ -111,7 +120,7 @@ export function createAccountApi(deps: AccountApiDeps) {
       if (err instanceof BearerChallenge) {
         const headers: Record<string, string> = {};
         if (err.status === 401 || err.status === 403) headers['WWW-Authenticate'] = challengeHeader(err.challenge);
-        if (err.status === 429) headers['Retry-After'] = '60';
+        if (err.status === 429 || err.status === 503) headers['Retry-After'] = '60';
         return json(err.body, err.status, headers);
       }
       if (err instanceof AuthError) {

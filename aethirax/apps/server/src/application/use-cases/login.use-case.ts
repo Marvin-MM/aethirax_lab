@@ -24,6 +24,7 @@ import type { RbacService } from '../services/rbac.service.js';
 import { PRE_AUTH_TOKEN_TTL_SECONDS } from '../../shared/constants.js';
 import type { ISecondFactorInventory } from '../../contexts/credential/ports/second-factor-inventory.port.js';
 import { assertLegacySecondStepPossible } from '../../contexts/credential/application/legacy-second-factor-guard.js';
+import type { IFeatureGate } from '../../contexts/platform/ports/feature-gate.port.js';
 
 export interface LoginInput {
   email: string;
@@ -55,11 +56,13 @@ export class LoginUseCase {
     config: PasswordAuthenticationConfig,
     private readonly rbac: RbacService,
     private readonly secondFactors?: ISecondFactorInventory,
+    private readonly features?: IFeatureGate,
   ) {
     this.authenticator = new PasswordAuthenticator(userRepo, passwordHasher, auditRepo, loginTracker, rateLimiter, config);
   }
 
   async execute(input: LoginInput): Promise<LoginOutput> {
+    await this.features?.assertAvailable('password_login', 'Password sign-in is temporarily unavailable.');
     const user = await this.authenticator.authenticate(input);
     await assertLegacySecondStepPossible(this.secondFactors, user);
 

@@ -35,6 +35,7 @@ import { ClientRegistrationService } from '../../contexts/oidc/application/clien
 import { logger } from '../logger.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
+import type { IFeatureGate } from '../../contexts/platform/ports/feature-gate.port.js';
 
 export interface OidcServices {
   issuer: string;
@@ -78,6 +79,7 @@ export function wireOidc(params: {
   outboxPayloadKey: KeyLike;
   events: IProductEventPublisher;
   allowPrivateOutboundTargets: boolean;
+  features: IFeatureGate;
 }): OidcServices {
   const { env, prisma, redis, redisExec, users, audit, notifier, sessions, interactions, signIn } = params;
   const issuer = env.PUBLIC_ORIGIN;
@@ -109,6 +111,7 @@ export function wireOidc(params: {
 
   const authorization = new AuthorizationService({
     clients, users, sessions, interactions, signIn, grants, codes, signer: signingKeys, notifier, audit,
+    features: params.features,
     config: {
       issuer,
       accountApiResource,

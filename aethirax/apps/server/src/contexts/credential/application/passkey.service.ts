@@ -35,6 +35,7 @@ import type { ISecurityNotifier } from '../../notification/ports/security-notifi
 import type { IAuditLogRepository, IUserRepository } from '../../../ports/outbound/index.js';
 import { AuthError, NotFoundError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import type { IFeatureGate } from '../../platform/ports/feature-gate.port.js';
 
 export const WEBAUTHN_CHALLENGE_TTL_SECONDS = 300;
 const TIMEOUT_MS = WEBAUTHN_CHALLENGE_TTL_SECONDS * 1000;
@@ -76,6 +77,8 @@ export class PasskeyService {
       config: PasskeyConfig;
       /** Blocks factor changes during a pending recovery (§10.1). */
       guard?: ISensitiveChangeGuard;
+      /** Kill switch `passkey_registration` (§14.5). */
+      features?: IFeatureGate;
     },
   ) {}
 
@@ -83,6 +86,7 @@ export class PasskeyService {
   // Registration
   // ---------------------------------------------------------------------------
   async registrationOptions(user: { id: string; email: string; displayName: string }, binding: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
+    await this.deps.features?.assertAvailable('passkey_registration', 'Adding passkeys is temporarily unavailable.');
     await this.deps.guard?.assertAllowed(user.id, 'second_factor');
     const existing = await this.deps.passkeys.listActive(user.id);
     const options = await generateRegistrationOptions({
@@ -109,6 +113,7 @@ export class PasskeyService {
     meta: RequestMeta,
   ): Promise<PasskeySummary> {
     await this.deps.guard?.assertAllowed(user.id, 'second_factor');
+    await this.deps.features?.assertAvailable('passkey_registration', 'Adding passkeys is temporarily unavailable.');
     const stored = await this.deps.challenges.take('register', binding);
     if (!stored || stored.userId !== user.id) throw new PasskeyVerificationError();
 

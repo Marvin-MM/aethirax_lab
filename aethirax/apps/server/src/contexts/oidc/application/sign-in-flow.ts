@@ -45,6 +45,7 @@ import { AuthError, InvalidCredentialsError, OtpError } from '../../../shared/er
 import { AuditEventType } from '../../../shared/types/index.js';
 import type { InteractionStep, LegalDocumentSummary, SecondFactorMethod } from '@aethirax/contracts';
 import type { RotatedSession } from '../../session/application/rotated-session.js';
+import type { IFeatureGate } from '../../platform/ports/feature-gate.port.js';
 
 export interface RequestContext {
   ipAddress: string;
@@ -104,6 +105,8 @@ export class SignInFlow {
       confirmEmailCode: ConfirmEmailVerificationUseCase;
       publicOrigin: string;
       signupEnabled: () => Promise<boolean>;
+      /** Kill switches (§14.5); the hosted UI hides disabled options. */
+      features?: IFeatureGate;
     },
   ) {}
 
@@ -120,6 +123,7 @@ export class SignInFlow {
   // ---------------------------------------------------------------------------
 
   async passwordLogin(state: InteractionState, input: { email: string; password: string; rememberMe: boolean }, ctx: RequestContext): Promise<FlowOutcome> {
+    await this.deps.features?.assertAvailable('password_login', 'Password sign-in is temporarily unavailable.');
     const user = await this.deps.passwordAuth.authenticate({ email: input.email, password: input.password, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent });
     if (state.subject && state.subject.userId !== user.id) {
       // A different account than the one this interaction was bound to (e.g. a re-authentication).
@@ -452,7 +456,11 @@ export class SignInFlow {
     return {
       type: 'show_login',
       login_hint: typeof request?.loginHint === 'string' ? request.loginHint : null,
-      methods: { password: true, passkey: true, social: await this.deps.socialProviders.listEnabled() },
+      methods: {
+        password: (await this.deps.features?.isAvailable('password_login')) ?? true,
+        passkey: true,
+        social: await this.deps.socialProviders.listEnabled(),
+      },
       signup_allowed: state.purpose === 'sign_in' || state.purpose === 'authorize' ? await this.deps.signupEnabled() : false,
       turnstile_required: false,
     };

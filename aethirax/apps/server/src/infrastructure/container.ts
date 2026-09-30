@@ -80,6 +80,9 @@ import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
 import { wireEvents, type EventServices } from './wiring/events.js';
 import { PrismaIdempotencyStore } from '../contexts/platform/adapters/persistence/prisma-idempotency.store.js';
+import { KillSwitchService } from '../contexts/platform/application/kill-switch.service.js';
+import { PrismaKillSwitchRepository } from '../contexts/platform/adapters/persistence/prisma-kill-switch.repository.js';
+import { KillSwitchedEmailSender } from '../contexts/platform/adapters/kill-switched-email-sender.js';
 import { AuditChainVerifier } from '../contexts/audit/application/audit-chain-verifier.js';
 import { logger } from './logger.js';
 import { PrismaAuditChainReader } from '../contexts/audit/adapters/persistence/prisma-audit-chain.reader.js';
@@ -153,8 +156,9 @@ export interface Container {
   events: EventServices;
   // Phase 9+: idempotency for mutating calls
   idempotencyStore: IIdempotencyStore;
-  // Phase 10: audit hash chain
+  // Phase 10: audit hash chain, kill switches
   auditChainVerifier: AuditChainVerifier;
+  killSwitches: KillSwitchService;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -235,6 +239,8 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   });
   const loginTracker = withBreaker(new RedisLoginAttemptTracker(redis), redisExec);
   const cacheStore = withBreaker(new RedisCacheStore(redis), redisExec);
+  // §14.5: kill switches (Redis-cached, audited).
+  const killSwitches = new KillSwitchService(new PrismaKillSwitchRepository(prisma), cacheStore, auditRepo);
   const preAuthTokenStore = withBreaker(new RedisPreAuthTokenStore(redis), redisExec);
   const accountStateService = new AccountStateService(cacheStore, rbacService);
 
@@ -297,7 +303,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   // email_outbox; EmailOutboxWorker (started in main.ts) delivers via
   // Resend asynchronously, with retry/backoff and SKIP LOCKED concurrency.
   const emailOutboxRepo = new PrismaEmailOutboxRepository(prisma);
-  const emailSender = new ResendEmailClient(emailOutboxRepo, outboxPayloadKeyRing);
+  const emailSender = new KillSwitchedEmailSender(new ResendEmailClient(emailOutboxRepo, outboxPayloadKeyRing), killSwitches);
   // Phase 6: every security notification carries a 12-digit report code.
   const securityCodes = new SecurityCodeService(
     new PrismaSecurityCodeRepository(prisma),
@@ -329,7 +335,10 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       redirectUri: env.GITHUB_REDIRECT_URI,
     },
   );  // Common provider port + registry (§6.6); kill-switch hook wired in Phase 10.
-  const socialProviders = new SocialProviderRegistry(OAUTH_PROVIDERS.map((name) => legacyProviderFactory(name)));
+  const socialProviders = new SocialProviderRegistry(
+    OAUTH_PROVIDERS.map((name) => legacyProviderFactory(name)),
+    (name) => killSwitches.isAvailable(`social:${name}`),
+  );
   const oauthProviderFactory = socialProviders.resolve;
 
 
@@ -367,6 +376,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       signupIpEmailRateWindowMs: rateLimitConfig.signupIpEmailRateWindowMs,
     },
     rbacService,
+    killSwitches,
   );
 
   const loginUseCase = new LoginUseCase(
@@ -379,6 +389,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     },
     rbacService,
     secondFactorInventory,
+    killSwitches,
   );
 
   const logoutUseCase = new LogoutUseCase(sessionService, auditRepo);
@@ -491,6 +502,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     audit: auditRepo,
     config: { rpId: new URL(env.PUBLIC_ORIGIN).hostname, rpName: env.WEBAUTHN_RP_NAME, origin: env.PUBLIC_ORIGIN },
     guard: sensitiveChangeGuard,
+    features: killSwitches,
   });
   const signInFlow = new SignInFlow({
     interactions: interactionService,
@@ -511,7 +523,8 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     sendEmailCode: sendEmailVerificationUseCase,
     confirmEmailCode: confirmEmailVerificationUseCase,
     publicOrigin: env.PUBLIC_ORIGIN,
-    signupEnabled: async () => true,
+    signupEnabled: () => killSwitches.isAvailable('signup'),
+    features: killSwitches,
   });
   const oidc = wireOidc({
     env, prisma, redis, redisExec,
@@ -524,6 +537,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     outboxPayloadKey: outboxPayloadKeyRing,
     events: events.publisher,
     allowPrivateOutboundTargets: env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
+    features: killSwitches,
   });
 
   // --- Phase 6: account lifecycle ---
@@ -609,6 +623,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     accountApiService,
     events,
     idempotencyStore,
+    killSwitches,
     auditChainVerifier: new AuditChainVerifier(new PrismaAuditChainReader(prisma), auditRepo, (message, details) => logger.error({ ...details, alert: 'critical' }, message)),
   };
 }

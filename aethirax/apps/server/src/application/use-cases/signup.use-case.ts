@@ -27,6 +27,7 @@ import type { RbacService } from '../services/rbac.service.js';
 import { assertPasswordNotBreached } from '../shared/breach-check.js';
 import { bestEffort } from '../shared/best-effort.js';
 import type { IBreachChecker } from '../../ports/outbound/index.js';
+import type { IFeatureGate } from '../../contexts/platform/ports/feature-gate.port.js';
 
 export interface SignupInput {
   email: string;
@@ -67,9 +68,11 @@ export class SignupUseCase {
       signupIpEmailRateWindowMs: number;
     },
     private readonly rbac: RbacService,
+    private readonly features?: IFeatureGate,
   ) {}
 
   async execute(input: SignupInput): Promise<SignupOutput> {
+    await this.features?.assertAvailable('signup', 'Sign-up is temporarily unavailable.');
     // Rate limit by IP
     const rateKey = `signup:${input.ipAddress}`;
     const rateResult = await this.rateLimiter.check(

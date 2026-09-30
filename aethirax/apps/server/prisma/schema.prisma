@@ -915,3 +915,15 @@ model IdempotencyKey {
   @@index([expires_at])
   @@map("idempotency_keys")
 }
+
+/// Kill switches (§14.5). `enabled = true` means the switch is ENGAGED (the
+/// feature is off). Cached in Redis for a few seconds; every toggle is audited.
+model KillSwitch {
+  key        String   @id @db.VarChar(150)
+  enabled    Boolean  @default(false)
+  reason     String?  @db.VarChar(500)
+  updated_by String?  @db.VarChar(100)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  @@map("kill_switches")
+}

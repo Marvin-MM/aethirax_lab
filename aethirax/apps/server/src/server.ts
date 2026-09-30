@@ -83,6 +83,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
     .use(createErrorHandlerPlugin())
     .use(createLegacyApiPlugin({
       enabled: env.LEGACY_DIRECT_AUTH_API_ENABLED,
+      isEngaged: (key) => container.killSwitches.isEngaged(key),
       migrationGuideUrl: `${env.PUBLIC_ORIGIN}/docs/integration-guide#migrating-from-the-legacy-cookie-validation-path`,
     }))
     .use(createResendWebhookRoutes({
@@ -113,6 +114,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
       rateLimiter: container.rateLimiter,
       limits: { perUserPerMinute: env.RATE_LIMIT_ACCOUNT_API_USER_MAX, perClientPerMinute: env.RATE_LIMIT_ACCOUNT_API_CLIENT_MAX },
       isTrustedProxy,
+      features: container.killSwitches,
     }))
     // --- OIDC provider (§8) ---
     .use(createOidcRoutes({
@@ -133,6 +135,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
         tokenPerClient: env.RATE_LIMIT_OAUTH_TOKEN_CLIENT_MAX,
         introspectPerClient: env.RATE_LIMIT_OAUTH_INTROSPECT_CLIENT_MAX,
       },
+      features: container.killSwitches,
     }))
     // --- Health routes (public) ---
     .use(

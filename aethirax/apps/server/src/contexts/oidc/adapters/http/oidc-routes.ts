@@ -33,6 +33,7 @@ import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
 import { logger } from '../../../../infrastructure/logger.js';
 import type { IRateLimiter } from '../../../../ports/outbound/index.js';
 import { ERROR_PAGE_CSP, renderOidcErrorPage } from './error-page.js';
+import type { IFeatureGate } from '../../../platform/ports/feature-gate.port.js';
 
 export const OIDC_PATH_PREFIXES = ['/oauth/', '/.well-known/', '/jwks.json'];
 
@@ -50,6 +51,8 @@ export interface OidcRoutesDeps {
   isTrustedProxy: (ip: string) => boolean;
   rateLimiter: IRateLimiter;
   limits: { tokenPerIp: number; tokenPerClient: number; introspectPerClient: number };
+  /** Kill switch `client:<id>` (§14.5). */
+  features?: IFeatureGate;
 }
 
 type Set = { headers: Record<string, unknown>; status?: number | string; redirect?: string };
@@ -173,6 +176,12 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
     }
   }
 
+  async function assertClientEnabled(clientId: string): Promise<void> {
+    if (deps.features && !(await deps.features.isAvailable(`client:${clientId}`))) {
+      throw new OAuthError('temporarily_unavailable', 'This application is temporarily unavailable.', 503, { 'Retry-After': '60' });
+    }
+  }
+
   function clientIp(request: Request, server: unknown): string {
     return resolveClientIp({ request, server: server as never, isTrustedProxy: deps.isTrustedProxy });
   }
@@ -241,6 +250,7 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
         const form = await readForm(request);
         const client = await deps.authenticator.authenticate(request.headers.get('authorization'), form);
         await limit(`oauth-token:client:${client.clientId}`, deps.limits.tokenPerClient);
+        await assertClientEnabled(client.clientId);
         return json(await deps.tokens.handle(client, form));
       } catch (err) {
         return oauthErrorResponse(err);
@@ -266,6 +276,7 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
         const client = await deps.authenticator.authenticate(request.headers.get('authorization'), form);
         if (client.tokenEndpointAuthMethod === 'none') throw new OAuthError('invalid_client', 'Introspection requires a confidential client.', 401);
         await limit(`oauth-introspect:client:${client.clientId}`, deps.limits.introspectPerClient);
+        await assertClientEnabled(client.clientId);
         return json(await deps.queries.introspect(client, form.get('token'), form.get('token_type_hint')));
       } catch (err) {
         return oauthErrorResponse(err);
@@ -276,6 +287,7 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
         const form = await readForm(request);
         const client = await deps.authenticator.authenticate(request.headers.get('authorization'), form);
         await limit(`oauth-revoke:client:${client.clientId}`, deps.limits.tokenPerClient);
+        await assertClientEnabled(client.clientId);
         await deps.queries.revoke(client, form.get('token'), form.get('token_type_hint'));
         return new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
       } catch (err) {
