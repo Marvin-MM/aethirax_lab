@@ -133,6 +133,11 @@ export const AuditEventType = {
   // --- Phase 9: gRPC v1 ---
   GRPC_USER_LOOKUP_BY_EMAIL: 'grpc_user_lookup_by_email',
   GRPC_USER_GRANTS_REVOKED: 'grpc_user_grants_revoked',
+  // --- Phase 10: platform ---
+  AUDIT_CHAIN_VERIFIED: 'audit_chain_verified',
+  AUDIT_CHAIN_BROKEN: 'security.audit_chain_broken',
+  KILL_SWITCH_CHANGED: 'kill_switch_changed',
+  CHALLENGE_FAILED: 'challenge_failed',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

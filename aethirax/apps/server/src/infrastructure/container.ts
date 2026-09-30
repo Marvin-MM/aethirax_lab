@@ -80,6 +80,9 @@ import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
 import { wireEvents, type EventServices } from './wiring/events.js';
 import { PrismaIdempotencyStore } from '../contexts/platform/adapters/persistence/prisma-idempotency.store.js';
+import { AuditChainVerifier } from '../contexts/audit/application/audit-chain-verifier.js';
+import { logger } from './logger.js';
+import { PrismaAuditChainReader } from '../contexts/audit/adapters/persistence/prisma-audit-chain.reader.js';
 import type { IIdempotencyStore } from '../contexts/platform/ports/idempotency.port.js';
 import { AccountApiService } from '../contexts/account/application/account-api.service.js';
 import { PrismaAccountActivityRepository } from '../contexts/account/adapters/persistence/prisma-account-activity.repository.js';
@@ -150,6 +153,8 @@ export interface Container {
   events: EventServices;
   // Phase 9+: idempotency for mutating calls
   idempotencyStore: IIdempotencyStore;
+  // Phase 10: audit hash chain
+  auditChainVerifier: AuditChainVerifier;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -604,5 +609,6 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     accountApiService,
     events,
     idempotencyStore,
+    auditChainVerifier: new AuditChainVerifier(new PrismaAuditChainReader(prisma), auditRepo, (message, details) => logger.error({ ...details, alert: 'critical' }, message)),
   };
 }

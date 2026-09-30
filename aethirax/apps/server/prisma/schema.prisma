@@ -501,6 +501,12 @@ model AuditLog {
   request_id              String?         @db.VarChar(100)
   severity                AuditSeverity   @default(info)
   created_at              DateTime        @default(now()) @db.Timestamptz
+  /// Tamper-evident hash chain (§14.4). Assigned by the audit_logs_chain
+  /// trigger under a transaction-scoped advisory lock: `seq` orders the
+  /// chain, entry_hash = SHA-256(audit_chain_canonical(row) || prev_hash).
+  seq                     BigInt          @unique @default(autoincrement())
+  prev_hash               String          @default("") @db.VarChar(64)
+  entry_hash              String          @default("") @db.VarChar(64)
 
   // user_id is a plain UUID with NO foreign key: immutable audit history must
   // survive hard deletion of the user row. Identity is resolved (and

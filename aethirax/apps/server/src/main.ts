@@ -91,6 +91,12 @@ async function bootstrap() {
   }, 2000);
   deliveryTimer.unref();
 
+  // Audit hash chain (§14.4): daily verification; a break is a critical alert.
+  const auditChainTimer = setInterval(() => {
+    container.auditChainVerifier.verify().catch((err: unknown) => logger.error({ err }, '[Audit] chain verification failed to run'));
+  }, 24 * 60 * 60 * 1000);
+  auditChainTimer.unref();
+
   // Start background jobs
   const prisma = getPrismaClient();
   const outboxPayloadKeyRing = resolveKeyRing({
