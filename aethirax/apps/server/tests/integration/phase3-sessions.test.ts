@@ -241,7 +241,8 @@ describe('secret vs handle, device and IP (§7.1, §7.5)', () => {
     await h.http('POST', '/api/v1/auth/logout', { jar });
     const rows = await getPrismaClient().auditLog.findMany({ where: { user_id: userId } });
     expect(rows.length).toBeGreaterThan(0);
-    expect(JSON.stringify(rows)).not.toContain(secret);
+    // `seq` (hash chain) is a BigInt: serialise it as a string.
+    expect(JSON.stringify(rows, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))).not.toContain(secret);
   });
 
   test('the trusted client IP from the web app is recorded on the session', async () => {
