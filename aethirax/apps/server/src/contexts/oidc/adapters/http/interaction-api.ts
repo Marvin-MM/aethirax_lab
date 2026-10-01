@@ -45,6 +45,7 @@ import type { IIdempotencyStore } from '../../../platform/ports/idempotency.port
 import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
 import { parseCookieHeader } from '../../../../shared/http/cookies.js';
 import { createErrorHandlerPlugin, createRequestIdPlugin } from '../../../../adapters/inbound/http/middleware/error-handler.js';
+import { createTracingPlugin } from '../../../../adapters/inbound/http/middleware/tracing.middleware.js';
 import type { SessionCookies } from '../../../session/adapters/http/session-cookies.js';
 import type { ValidateSessionCookieUseCase } from '../../../../application/use-cases/validate-session-cookie.use-case.js';
 import type { InteractionService } from '../../application/interaction.service.js';
@@ -157,6 +158,7 @@ export function createInteractionApi(deps: InteractionApiDeps) {
   }
 
   return new Elysia({ name: 'interaction-api' })
+    .use(createTracingPlugin())
     .use(createRequestIdPlugin())
     .use(createErrorHandlerPlugin())
     .onBeforeHandle(async ({ request }) => {

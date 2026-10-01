@@ -22,11 +22,17 @@ import { EmailOutboxWorker } from './infrastructure/jobs/email-outbox.worker.js'
 import { PrismaEmailOutboxRepository } from './adapters/outbound/persistence/prisma-email-outbox.repository.js';
 import { ResendApiClient } from './adapters/outbound/notification/resend-api.client.js';
 import { resolveKeyRing } from './shared/crypto/key-ring.js';
+import { initTracing, withSpan } from './infrastructure/observability/telemetry.js';
+import { initMetrics } from './infrastructure/observability/security-metrics.js';
 
 async function bootstrap() {
   // Step 1: Validate environment
   const env = validateEnv();
   logger.info({ nodeEnv: env.NODE_ENV, port: env.PORT, grpcPort: env.GRPC_PORT }, '🚀 Auth Service starting...');
+
+  // §14.7: OpenTelemetry (no-op without OTEL_EXPORTER_OTLP_ENDPOINT).
+  const telemetryEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT ?? null;
+  const shutdownTracing = initTracing({ serviceName: env.OTEL_SERVICE_NAME, serviceVersion: process.env['npm_package_version'] ?? '1.0.0', endpoint: telemetryEndpoint, sampleRatio: env.OTEL_TRACES_SAMPLE_RATIO });
 
   // Step 2: Initialize Redis
   const redis = initRedis(env.REDIS_URL, env.REDIS_PASSWORD || undefined);
@@ -56,6 +62,12 @@ async function bootstrap() {
 
   // Step 3–4: Wire DI container (also initializes Prisma connection)
   const container = await createContainer(env, redis);
+  const shutdownMetrics = initMetrics({
+    serviceName: env.OTEL_SERVICE_NAME,
+    serviceVersion: process.env['npm_package_version'] ?? '1.0.0',
+    endpoint: telemetryEndpoint,
+    killSwitchStates: async () => (await container.killSwitches.list()).map((k) => ({ key: k.key, engaged: k.enabled })),
+  });
   logger.info('[Bootstrap] DI container initialized');
 
   // Seed default RBAC roles/permissions and promote configured superadmins.
@@ -87,7 +99,8 @@ async function bootstrap() {
   // Webhook + back-channel logout delivery (§12): SKIP LOCKED claims with a
   // lease, so several replicas can poll without double delivery.
   const deliveryTimer = setInterval(() => {
-    container.events.worker.runOnce().catch((err: unknown) => logger.error({ err }, '[Events] delivery cycle failed'));
+    withSpan('outbox delivery.cycle', { 'outbox.kind': 'webhook' }, () => container.events.worker.runOnce())
+      .catch((err: unknown) => logger.error({ err }, '[Events] delivery cycle failed'));
   }, 2000);
   deliveryTimer.unref();
 
@@ -203,6 +216,10 @@ async function bootstrap() {
       // Flush Redis connections
       await disconnectRedis();
       logger.info('[Shutdown] Redis disconnected');
+
+      // Flush telemetry
+      await shutdownTracing().catch(() => undefined);
+      await shutdownMetrics().catch(() => undefined);
 
       // Close Prisma / pg pool
       await disconnectPrisma();

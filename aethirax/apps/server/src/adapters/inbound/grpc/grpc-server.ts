@@ -24,6 +24,7 @@ import { logger } from '../../../infrastructure/logger.js';
 import { GRPC_SERVICE_SECRET_HEADER, GRPC_MAX_RECEIVE_MESSAGE_LENGTH, GRPC_BATCH_GET_USERS_MAX } from '../../../shared/constants.js';
 import { activeVerificationKeys, type KeyLike } from '../../../shared/crypto/key-ring.js';
 import { recordLegacyUsage } from '../../../infrastructure/observability/legacy-usage.js';
+import { traceGrpcImplementation } from './grpc-tracing.js';
 
 // Fix for Bun/Webpack bundlers breaking protobufjs's dynamic fs require
 protobufjs.util.fs = fs as unknown as { [k: string]: unknown };
@@ -302,7 +303,7 @@ export async function createGrpcServer(
     'grpc.max_send_message_length': GRPC_MAX_RECEIVE_MESSAGE_LENGTH,
   });
 
-  server.addService(authPackage.AuthService.service, {
+  server.addService(authPackage.AuthService.service, traceGrpcImplementation('auth.AuthService', {
     // DEPRECATED — kept functioning unchanged during the transition window
     // Remove once every legacy caller has cut over to ValidateSessionCookie.
     ValidateSession: async (
@@ -460,7 +461,7 @@ export async function createGrpcServer(
         callback({ code: grpc.status.INTERNAL, message: 'Internal error' });
       }
     },
-  });
+  } as never));
 
   register?.(server);
   const credentials = buildCredentials(config);

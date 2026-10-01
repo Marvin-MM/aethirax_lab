@@ -8,7 +8,6 @@
  *   the requirePermission middleware never hit the DB.
  */
 import type { IRbacRepository, RoleRecord, PermissionRecord, AdminUserRecord, ListUsersFilter, CreateAuditLogInput } from '../../ports/outbound/index.js';
-import { getSuperadminEmails, getSuperadminUserIds } from '../../infrastructure/config/env.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../shared/errors/index.js';
 
 export const DEFAULT_ROLE = 'user';
@@ -86,10 +85,8 @@ export class RbacService {
 
   constructor(
     private readonly repo: IRbacRepository,
-    private readonly bootstrapAllowlist: { emails: string[]; userIds: string[] } = {
-      emails: getSuperadminEmails(),
-      userIds: getSuperadminUserIds(),
-    },
+    /** SUPERADMIN_EMAILS / SUPERADMIN_USER_IDS, injected by the composition root. */
+    private readonly bootstrapAllowlist: { emails: string[]; userIds: string[] } = { emails: [], userIds: [] },
     private readonly hooks: {
       /**
        * Called after a user's status or role change is committed.

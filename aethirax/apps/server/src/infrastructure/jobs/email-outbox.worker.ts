@@ -13,6 +13,7 @@ import { renderOutboxEmail, redactSensitivePayloadFields } from '../../adapters/
 import { decryptSensitiveOutboxPayload, OutboxPayloadExpiredError } from '../../adapters/outbound/notification/outbox-payload-crypto.js';
 import { logger } from '../logger.js';
 import type { KeyLike } from '../../shared/crypto/key-ring.js';
+import { withSpan } from '../observability/telemetry.js';
 
 const POLL_INTERVAL_MS = 5000;
 const BATCH_SIZE = 20;
@@ -61,7 +62,7 @@ export class EmailOutboxWorker {
     this.isRunning = true;
 
     try {
-      const batch = await this.outboxRepo.claimBatch(BATCH_SIZE);
+      const batch = await withSpan('outbox email.claim', { 'outbox.kind': 'email' }, () => this.outboxRepo.claimBatch(BATCH_SIZE));
       if (batch.length === 0) return;
 
       logger.debug({ count: batch.length }, '[EmailOutboxWorker] Claimed batch');

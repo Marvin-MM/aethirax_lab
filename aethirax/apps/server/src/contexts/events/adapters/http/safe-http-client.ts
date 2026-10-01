@@ -15,6 +15,7 @@ import https from 'node:https';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP, type LookupFunction } from 'node:net';
 import { isBlockedAddress } from '../../domain/ip-ranges.js';
+import { withSpan } from '../../../../infrastructure/observability/telemetry.js';
 
 export class OutboundTargetBlockedError extends Error {
   constructor(reason: string) {
@@ -42,7 +43,16 @@ export class SafeHttpClient implements IOutboundHttpClient {
     },
   ) {}
 
-  async post(rawUrl: string, body: string, headers: Record<string, string>): Promise<OutboundResponse> {
+  /** §14.7: one client span per delivery attempt (method and status only — never the URL or body). */
+  post(rawUrl: string, body: string, headers: Record<string, string>): Promise<OutboundResponse> {
+    return withSpan('outbound POST', { 'http.request.method': 'POST' }, async (span) => {
+      const result = await this.send(rawUrl, body, headers);
+      span.setAttribute('http.response.status_code', result.status);
+      return result;
+    });
+  }
+
+  private async send(rawUrl: string, body: string, headers: Record<string, string>): Promise<OutboundResponse> {
     const url = new URL(rawUrl);
     const secure = url.protocol === 'https:';
     if (!secure && !(this.options.allowPrivateTargets && url.protocol === 'http:')) throw new OutboundTargetBlockedError('https required');

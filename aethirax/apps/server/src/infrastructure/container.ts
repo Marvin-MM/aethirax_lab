@@ -80,6 +80,7 @@ import { wireOidc, type OidcServices } from './wiring/oidc.js';
 import { wireLifecycle, type LifecycleServices } from './wiring/lifecycle.js';
 import { wireEvents, type EventServices } from './wiring/events.js';
 import { PrismaIdempotencyStore } from '../contexts/platform/adapters/persistence/prisma-idempotency.store.js';
+import { MaxmindGeoClassifier, MetricsAuditLogRepository } from './observability/security-metrics.js';
 import { KillSwitchService } from '../contexts/platform/application/kill-switch.service.js';
 import { PrismaKillSwitchRepository } from '../contexts/platform/adapters/persistence/prisma-kill-switch.repository.js';
 import { KillSwitchedEmailSender } from '../contexts/platform/adapters/kill-switched-email-sender.js';
@@ -100,6 +101,7 @@ import { PasskeyService } from '../contexts/credential/application/passkey.servi
 import { PrismaPasskeyRepository } from '../contexts/credential/adapters/persistence/prisma-passkey.repository.js';
 import { RedisWebAuthnChallengeStore } from '../contexts/credential/adapters/persistence/redis-webauthn-challenge.store.js';
 import type Redis from 'ioredis';
+import { getSuperadminEmails, getSuperadminUserIds } from './config/env.js';
 
 export interface Container {
   // Use Cases
@@ -197,7 +199,13 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const verificationRepo = new PrismaVerificationRepository(prisma);
   // Wrapped so fire-and-forget audit writes can never become unhandled
   // rejections (main.ts crashes on those) — see SafeAuditLogRepository.
-  const auditRepo = new SafeAuditLogRepository(new PrismaAuditLogRepository(prisma));
+  // GeoIP (optional): session locations and failed-login metrics by country/ASN.
+  const geoIp = env.GEOIP_DB_PATH ? await MaxmindGeoIp.open(env.GEOIP_DB_PATH) : noGeoIp;
+  // §14.7: security metrics are derived from the audit stream.
+  const auditRepo = new MetricsAuditLogRepository(
+    new SafeAuditLogRepository(new PrismaAuditLogRepository(prisma)),
+    await MaxmindGeoClassifier.create((ip) => geoIp.lookup(ip)?.country ?? null, env.GEOIP_ASN_DB_PATH),
+  );
   const auditSubjectMapRepo = new PrismaAuditSubjectMapRepository(prisma);
   const mfaFactorRepo = new PrismaMfaFactorRepository(prisma);
   const secondFactorInventory = new PrismaSecondFactorInventory(prisma);
@@ -225,7 +233,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
       loadDurableVersion: async (userId) => (await userRepo.findById(userId))?.sessionVersion ?? null,
       saveDurableVersion: async (userId, version) => { await userRepo.update(userId, { sessionVersion: version }); },
       device: new UaParserDeviceParser(),
-      geo: env.GEOIP_DB_PATH ? await MaxmindGeoIp.open(env.GEOIP_DB_PATH) : noGeoIp,
+      geo: geoIp,
       migrateLegacyRecords: env.SESSION_LEGACY_RECORD_MIGRATION,
     },
   );
@@ -237,7 +245,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     new InMemoryRateLimiter(),
     isRedisUnavailable,
   );
-  const rbacService = new RbacService(new PrismaRbacRepository(prisma), undefined, {
+  const rbacService = new RbacService(new PrismaRbacRepository(prisma), { emails: getSuperadminEmails(), userIds: getSuperadminUserIds() }, {
     onAccountStateChanged: async (userId, { revokeSessions }) => {
       await accountStateService.invalidate(userId);
       if (revokeSessions) await sessionService.revokeAll(userId, 'account_state_change');

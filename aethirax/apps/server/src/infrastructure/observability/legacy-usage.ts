@@ -4,11 +4,14 @@
  * caller, so deprecation can be scheduled from data. Exposed on
  * /health/status and exported as OpenTelemetry metrics (Phase 10).
  */
+import { countLegacyCall } from './security-metrics.js';
+
 const counters = new Map<string, number>();
 
 export function recordLegacyUsage(surface: 'http' | 'grpc', name: string, caller: string | null = null): void {
   const key = `${surface}:${name}:${caller ?? '-'}`;
   counters.set(key, (counters.get(key) ?? 0) + 1);
+  countLegacyCall(surface, name, caller);
 }
 
 export function getLegacyUsage(): Array<{ surface: string; name: string; caller: string | null; count: number }> {

@@ -14,6 +14,8 @@ import { PrismaClient } from '../../../generated/prisma/client.js';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool, type PoolConfig } from 'pg';
 import { logger } from '../../../infrastructure/logger.js';
+import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { safeAttributes, tracer } from '../../../infrastructure/observability/telemetry.js';
 
 export type PrismaClientType = ReturnType<typeof createPrismaClient>;
 
@@ -75,6 +77,29 @@ export function buildDatabasePoolConfig(
   return config;
 }
 
+/**
+ * §14.7: a client span per SQL statement. Only the operation keyword is
+ * recorded (SELECT / INSERT / …): never the statement text or parameters.
+ */
+function instrumentPgQueries(target: { query: (...args: never[]) => unknown }): void {
+  const original = target.query.bind(target) as (...args: unknown[]) => unknown;
+  target.query = ((...args: unknown[]) => {
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? '';
+    const operation = /^\s*(\w+)/.exec(text)?.[1]?.toUpperCase() ?? 'QUERY';
+    const span = tracer().startSpan(`pg ${operation}`, { kind: SpanKind.CLIENT, attributes: safeAttributes({ 'db.system': 'postgresql', 'db.operation': operation }) });
+    const result = original(...args);
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      (result as Promise<unknown>).then(
+        () => span.end(),
+        () => { span.setStatus({ code: SpanStatusCode.ERROR }); span.end(); },
+      );
+    } else {
+      span.end();
+    }
+    return result;
+  }) as typeof target.query;
+}
+
 function createPrismaClient(): PrismaClient {
   const databaseUrl = process.env['DATABASE_URL'];
   if (!databaseUrl) {
@@ -101,7 +126,8 @@ function createPrismaClient(): PrismaClient {
     logger.error({ err }, '[Prisma/pg] Unexpected pool error');
   });
 
-  pool.on('connect', () => {
+  pool.on('connect', (client) => {
+    instrumentPgQueries(client);
     connectionsOpened += 1;
     logger.debug(
       {

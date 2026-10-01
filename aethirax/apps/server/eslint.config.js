@@ -18,6 +18,11 @@ export default tseslint.config(
       '@typescript-eslint': tseslint.plugin,
       import: importPlugin,
     },
+    // Without a TypeScript resolver the `.js` import specifiers never resolve
+    // to their `.ts` sources and import/no-restricted-paths silently passes.
+    settings: {
+      'import/resolver': { typescript: { project: './tsconfig.json' } },
+    },
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],

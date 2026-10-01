@@ -26,6 +26,7 @@ import { createLegacyApiPlugin } from './adapters/inbound/http/middleware/legacy
 import { createInteractionApi } from './contexts/oidc/adapters/http/interaction-api.js';
 import { createOidcRoutes, OIDC_PATH_PREFIXES } from './contexts/oidc/adapters/http/oidc-routes.js';
 import { createAccountPortalApi } from './contexts/account/adapters/http/account-portal-api.js';
+import { createTracingPlugin } from './adapters/inbound/http/middleware/tracing.middleware.js';
 import { ACCOUNT_API_PREFIX, createAccountApi } from './contexts/account/adapters/http/account-api.js';
 import { ADMIN_API_PREFIX, createAdminApi } from './contexts/admin/adapters/http/admin-api.js';
 import { createResendWebhookRoutes } from './adapters/inbound/http/routes/resend-webhook.routes.js';
@@ -52,6 +53,8 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
   const allowedOrigins = [...new Set([...productOrigins, env.PUBLIC_ORIGIN])];
 
   const app = new Elysia()
+    // --- Tracing first, so every request (including rejected ones) gets a span (§14.7) ---
+    .use(createTracingPlugin())
     // --- Security headers (helmet) ---
     .use(helmet({
       contentSecurityPolicy: {

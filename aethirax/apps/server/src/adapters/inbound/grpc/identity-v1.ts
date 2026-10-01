@@ -27,6 +27,7 @@ import { GRPC_BATCH_GET_USERS_MAX } from '../../../shared/constants.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 import { logger } from '../../../infrastructure/logger.js';
 import { authorize, resolveCallerIdentity, type GrpcServerConfig } from './grpc-server.js';
+import { traceGrpcImplementation } from './grpc-tracing.js';
 
 export const V1_PACKAGE = 'aethirax.identity.v1';
 export const V1_METHODS = {
@@ -132,7 +133,7 @@ export function addIdentityV1Services(server: grpc.Server, config: GrpcServerCon
     return sub.toLowerCase();
   }
 
-  server.addService(services.UserDirectory.service, {
+  server.addService(services.UserDirectory.service, traceGrpcImplementation(`${V1_PACKAGE}.UserDirectory`, {
     GetUser: unary<{ sub: string }>(V1_METHODS.getUser, async (req) => {
       const user = await deps.users.findById(requireSub(req.sub));
       if (!user) throw new V1Error(grpc.status.NOT_FOUND, 'USER_NOT_FOUND', 'User not found');
@@ -169,9 +170,9 @@ export function addIdentityV1Services(server: grpc.Server, config: GrpcServerCon
       if (!visible) throw new V1Error(grpc.status.NOT_FOUND, 'USER_NOT_FOUND', 'User not found');
       return { user: toV1User(visible) };
     }),
-  });
+  } as never));
 
-  server.addService(services.TokenService.service, {
+  server.addService(services.TokenService.service, traceGrpcImplementation(`${V1_PACKAGE}.TokenService`, {
     Introspect: unary<{ token: string; token_type_hint: string }>(V1_METHODS.introspect, async (req, ctx) => {
       const client = await callerClient(ctx.identity);
       if (!req.token) throw new V1Error(grpc.status.INVALID_ARGUMENT, 'INVALID_ARGUMENT', 'token is required');
@@ -229,5 +230,5 @@ export function addIdentityV1Services(server: grpc.Server, config: GrpcServerCon
         throw err;
       }
     }),
-  });
+  } as never));
 }
