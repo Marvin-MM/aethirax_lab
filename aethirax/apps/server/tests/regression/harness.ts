@@ -25,6 +25,7 @@ import { decryptOutboxSecret } from '../../src/adapters/outbound/notification/ou
 import { generateSync as generateTotp } from 'otplib';
 import type { IOAuthProvider, OAuthUserProfile } from '../../src/ports/outbound/index.js';
 import type { OAuthProvider } from '../../src/shared/types/index.js';
+import { registerSecret, registerSecretsIn } from '../helpers/secret-registry.js';
 
 /**
  * Stub social identity provider. The authorization `code` handed to the
@@ -84,6 +85,7 @@ export class CookieJar {
       const eq = pair!.indexOf('=');
       const name = pair!.slice(0, eq).trim();
       const value = pair!.slice(eq + 1).trim();
+      if (value && attrs.some((a) => a.trim().toLowerCase() === 'httponly')) registerSecret(`cookie:${name}`, value);
       const maxAgeZero = attrs.some((a) => a.trim().toLowerCase() === 'max-age=0');
       if (!value || maxAgeZero) this.cookies.delete(name);
       else this.cookies.set(name, value);
@@ -136,6 +138,18 @@ export interface Harness {
   grpcCall<T = Record<string, unknown>>(method: string, request: Record<string, unknown>, opts?: { secret?: string | null }): Promise<T>;
   totpNow(secret: string): string;
   close(): Promise<void>;
+}
+
+/** Interaction responses carry the client redirect (with the code) in `step.location`. */
+function registerRedirectCode(body: unknown): void {
+  const location = (body as { step?: { location?: unknown } } | null)?.step?.location;
+  if (typeof location === 'string' && location.includes('code=')) {
+    try {
+      registerSecret('authorization_code', new URL(location).searchParams.get('code'));
+    } catch {
+      // not a URL
+    }
+  }
 }
 
 function uniqueEmail(prefix: string): string {
@@ -222,6 +236,8 @@ export async function startHarness(): Promise<Harness> {
       const text = await res.text();
       let parsed: unknown = text;
       try { parsed = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+      registerSecretsIn(parsed);
+      registerRedirectCode(parsed);
       return { status: res.status, headers: res.headers, body: parsed, setCookies };
     },
 
@@ -248,6 +264,9 @@ export async function startHarness(): Promise<Harness> {
       const text = await res.text();
       let parsed: unknown = text;
       try { parsed = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+      registerSecretsIn(parsed);
+      const location = res.headers.get('location');
+      if (location) registerSecret('authorization_code', new URL(location, baseUrl).searchParams.get('code'));
       return { status: res.status, headers: res.headers, body: parsed, setCookies };
     },
 
@@ -266,7 +285,10 @@ export async function startHarness(): Promise<Harness> {
         const payload = row?.payload as Record<string, unknown> | undefined;
         if (payload && 'otpEncrypted' in payload) {
           const otp = await decryptOutboxSecret(payload['otpEncrypted'], outboxKeyRing);
-          if (otp) return otp;
+          if (otp) {
+            registerSecret('otp', otp);
+            return otp;
+          }
         }
         await Bun.sleep(20);
       }

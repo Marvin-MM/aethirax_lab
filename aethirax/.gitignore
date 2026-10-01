@@ -23,7 +23,9 @@ coverage/
 
 # Test / load artifacts
 test-artifacts/
-load/results/
+**/load/results/
+# Load-test fixtures hold test secrets
+**/load/.seed.json
 
 # OS / editor
 .DS_Store

@@ -7,9 +7,13 @@
  * any database whose name does not end in `_test` and any Redis database
  * other than index 15.
  */
+import { rmSync } from 'node:fs';
 import { Client } from 'pg';
 import Redis from 'ioredis';
 import { resolveTestDatabaseUrl, resolveTestRedisUrl } from '../tests/setup/test-targets.js';
+
+// Fresh log capture and secret registry for this run (§16 log scan).
+rmSync(new URL('../test-artifacts/', import.meta.url).pathname, { recursive: true, force: true });
 
 const url = resolveTestDatabaseUrl(process.env);
 const dbName = new URL(url).pathname.slice(1);

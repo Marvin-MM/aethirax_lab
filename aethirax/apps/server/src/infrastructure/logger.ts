@@ -36,7 +36,7 @@ const transport = isDevelopment && !captureFile
 
 export const logger = pino(
   {
-    level: isDevelopment ? 'debug' : 'info',
+    level: process.env['LOG_LEVEL'] ?? (isDevelopment ? 'debug' : 'info'),
     redact: {
       paths: REDACTED_PATHS,
       censor: REDACTED,

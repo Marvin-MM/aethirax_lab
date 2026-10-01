@@ -24,7 +24,8 @@
     "docker:down": "docker compose -f ../../infra/docker/docker-compose.yml down",
     "docker:logs": "docker compose -f ../../infra/docker/docker-compose.yml logs -f server",
     "db:check-drift": "bun run scripts/check-migration-drift.ts",
-    "db:seed:clients": "bun run scripts/seed-dev-clients.ts"
+    "db:seed:clients": "bun run scripts/seed-dev-clients.ts",
+    "test:scan-logs": "bun run scripts/scan-logs.ts"
   },
   "devDependencies": {
     "@types/bun": "1.3.13",

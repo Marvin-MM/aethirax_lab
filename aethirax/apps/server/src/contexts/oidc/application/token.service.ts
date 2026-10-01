@@ -220,7 +220,10 @@ export class TokenService {
         response.refresh_token = successor;
         // Parallel presentations of the same token get exactly this response.
         await this.deps.graceCache.put(tokenHash, JSON.stringify(response), this.deps.config.refreshGraceSeconds);
-        this.auditIssued(user.id, client, grant.id, 'refresh_token');
+        // Routine rotations are not audited: oauth_refresh_tokens records every
+        // rotation (issued_at / used_at / parent), and reuse and grace replays
+        // are audited above. One audit row per rotation would put the hottest
+        // endpoint behind the audit hash-chain lock (§14.4).
         return response;
       }
     }
