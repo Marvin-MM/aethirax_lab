@@ -6,6 +6,9 @@
 import type { Env } from './config/env.js';
 import type { IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEmailOutboxRepository, IBreachChecker, ISmsSender, IUserRepository, IRecoveryCodeRepository } from '../ports/outbound/index.js';
 import { getPrismaClient } from '../adapters/outbound/persistence/prisma-client.js';
+import { PrismaUnitOfWork, withAmbientTransaction } from '../adapters/outbound/persistence/prisma-unit-of-work.js';
+import { UnitOfWorkAuditLogRepository } from '../adapters/outbound/persistence/unit-of-work-audit-log.repository.js';
+import type { IUnitOfWork } from '../contexts/platform/ports/unit-of-work.port.js';
 import { PrismaUserRepository } from '../adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaOAuthAccountRepository } from '../adapters/outbound/persistence/prisma-oauth-account.repository.js';
 import { PrismaVerificationRepository } from '../adapters/outbound/persistence/prisma-verification.repository.js';
@@ -151,6 +154,8 @@ export interface Container {
   passkeyService: PasskeyService;
   internalApiKeyRing: KeyLike;
   userRepo: IUserRepository;
+  /** §12.1 unit of work (repositories join it automatically). */
+  uow: IUnitOfWork;
   recoveryCodeRepo: IRecoveryCodeRepository;
   // Phase 4: OIDC provider
   oidc: OidcServices;
@@ -191,7 +196,11 @@ export interface ContainerOverrides {
 }
 
 export async function createContainer(env: Env, redis: Redis, overrides: ContainerOverrides = {}): Promise<Container> {
-  const prisma = getPrismaClient();
+  const basePrisma = getPrismaClient();
+  // §12.1: repositories join the open unit of work (one transaction for a
+  // change and the outbox rows it causes); outside one they use the pool.
+  const uow = new PrismaUnitOfWork(basePrisma);
+  const prisma = withAmbientTransaction(basePrisma);
 
   // --- Repositories ---
   const userRepo = new PrismaUserRepository(prisma);
@@ -202,9 +211,14 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   // GeoIP (optional): session locations and failed-login metrics by country/ASN.
   const geoIp = env.GEOIP_DB_PATH ? await MaxmindGeoIp.open(env.GEOIP_DB_PATH) : noGeoIp;
   // §14.7: security metrics are derived from the audit stream.
-  const auditRepo = new MetricsAuditLogRepository(
-    new SafeAuditLogRepository(new PrismaAuditLogRepository(prisma)),
-    await MaxmindGeoClassifier.create((ip) => geoIp.lookup(ip)?.country ?? null, env.GEOIP_ASN_DB_PATH),
+  // Inside a unit of work, audit rows (and their metrics) are written after
+  // the commit — see UnitOfWorkAuditLogRepository.
+  const auditRepo = new UnitOfWorkAuditLogRepository(
+    new MetricsAuditLogRepository(
+      new SafeAuditLogRepository(new PrismaAuditLogRepository(basePrisma)),
+      await MaxmindGeoClassifier.create((ip) => geoIp.lookup(ip)?.country ?? null, env.GEOIP_ASN_DB_PATH),
+    ),
+    uow,
   );
   const auditSubjectMapRepo = new PrismaAuditSubjectMapRepository(prisma);
   const mfaFactorRepo = new PrismaMfaFactorRepository(prisma);
@@ -466,7 +480,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const getProfileUseCase = new GetProfileUseCase(userRepo, oauthAccountRepo, rbacService);
-  const updateProfileUseCase = new UpdateProfileUseCase(userRepo, auditRepo, rbacService, events.publisher);
+  const updateProfileUseCase = new UpdateProfileUseCase(userRepo, auditRepo, rbacService, events.publisher, uow);
   const updatePhoneUseCase = new UpdatePhoneUseCase(userRepo, auditRepo);
   const requestEmailChangeUseCase = new RequestEmailChangeUseCase(
     userRepo, passwordHasher, auditRepo, verificationRepo, emailSender, otpHasher, securityNotifier, sensitiveChangeGuard,
@@ -476,9 +490,10 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   const completeEmailChangeUseCase = new CompleteEmailChangeUseCase(
     userRepo, verificationRepo, auditRepo, otpHasher, cacheStore, sessionService,
     async (user, oldEmail, newEmail, meta) => {
-      await auditSubjectMapRepo.upsert(user.id, newEmail, meta.ipAddress).catch(() => undefined);
+      await auditSubjectMapRepo.upsert(user.id, newEmail, meta.ipAddress);
       await onEmailChanged?.(user, oldEmail, newEmail, meta);
     },
+    uow,
   );
   const validateSessionUseCase = new ValidateSessionUseCase(sessionService, accountStateService);
   const validateSessionCookieUseCase = new ValidateSessionCookieUseCase(sessionService, cookieKeyRing);
@@ -569,11 +584,12 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     events: events.publisher,
     allowPrivateOutboundTargets: env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
     features: killSwitches,
+    uow,
   });
 
   // --- Phase 6: account lifecycle ---
   const lifecycle = wireLifecycle({
-    env, prisma, redis,
+    env, prisma, redis, uow,
     users: userRepo,
     audit: auditRepo,
     auditSubjects: auditSubjectMapRepo,
@@ -652,6 +668,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     userRepo, recoveryCodeRepo,
     oidc,
     lifecycle,
+    uow,
     accountApiService,
     events,
     idempotencyStore,

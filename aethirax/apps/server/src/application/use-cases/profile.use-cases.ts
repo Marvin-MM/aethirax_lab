@@ -26,6 +26,7 @@ import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
 import { assertPasswordUpgradeNotBlocking } from '../shared/password-upgrade.js';
 import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
+import { immediateUnitOfWork, type IUnitOfWork } from '../../contexts/platform/ports/unit-of-work.port.js';
 import type { ISensitiveChangeGuard } from '../../contexts/identity/ports/sensitive-change-guard.port.js';
 import { maskEmail } from '../../contexts/notification/domain/security-notification.js';
 import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
@@ -61,6 +62,7 @@ export class UpdateProfileUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly rbac: RbacService,
     private readonly events?: IProductEventPublisher,
+    private readonly uow: IUnitOfWork = immediateUnitOfWork,
   ) {}
 
   async execute(params: {
@@ -97,19 +99,22 @@ export class UpdateProfileUseCase {
       updates.username = username.value;
     }
 
-    const updated = await this.userRepo.update(params.userId, updates);
-
-    void this.auditRepo.create({
-      id: crypto.randomUUID(),
-      userId: params.userId,
-      eventType: AuditEventType.PROFILE_UPDATED,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      metadata: { fields: Object.keys(updates) },
+    // The update and its `user.updated` event commit together (§12.1).
+    const updated = await this.uow.run(async () => {
+      const row = await this.userRepo.update(params.userId, updates);
+      void this.auditRepo.create({
+        id: crypto.randomUUID(),
+        userId: params.userId,
+        eventType: AuditEventType.PROFILE_UPDATED,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+        metadata: { fields: Object.keys(updates) },
+      });
+      if (Object.keys(updates).length > 0) {
+        await this.events?.publish({ type: 'user.updated', userId: params.userId, occurredAt: new Date(), data: { fields: Object.keys(updates) } });
+      }
+      return row;
     });
-    if (Object.keys(updates).length > 0) {
-      await this.events?.publish({ type: 'user.updated', userId: params.userId, occurredAt: new Date(), data: { fields: Object.keys(updates) } });
-    }
 
     const { roleName, permissions } = await this.rbac.resolve(updated.roleId);
     return toPublicUser(updated, [], roleName, permissions);
@@ -257,6 +262,7 @@ export class CompleteEmailChangeUseCase {
     private readonly cacheStore: ICacheStore,
     private readonly sessions: SessionService,
     private readonly onEmailChanged?: (user: { id: string }, oldEmail: string, newEmail: string, meta: { ipAddress: string; userAgent: string }) => Promise<void>,
+    private readonly uow: IUnitOfWork = immediateUnitOfWork,
   ) {}
 
   async execute(params: {
@@ -275,27 +281,23 @@ export class CompleteEmailChangeUseCase {
 
     const pendingEmail = user.pendingEmail;
 
-    const result = await this.verificationRepo.verifyEmailOtpTransaction({
-      userId: params.userId,
-      type: 'email_change',
-      verifyFn: async (otpHash: string, otpSecretKid: string) => {
-        const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:email_change:${params.userId}`;
-        const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
-        // Authenticated flow — accurate max-attempts error is safe here
-        // (userId comes from the caller's own session).
-        if (attempts > OTP_MAX_ATTEMPTS) {
-          throw new OtpError('Maximum verification attempts exceeded. Please request a new code.', 'OTP_MAX_ATTEMPTS');
-        }
-        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
-      },
-      onSuccess: async (_tx) => {
-        await this.userRepo.update(params.userId, {
-          email: pendingEmail,
-          emailVerified: true,
-          pendingEmail: null,
+    // Consuming the code, swapping the address and everything that records
+    // the change (revert window, notices, `user.email_changed`) commit as one
+    // unit of work (§12.1). The session rotation (Redis) follows the commit.
+    const result = await this.uow.run(async () => {
+      const verified = await this.verifyAndSwap(params, pendingEmail);
+      if (verified.success) {
+        void this.auditRepo.create({
+          id: crypto.randomUUID(),
+          userId: params.userId,
+          eventType: AuditEventType.EMAIL_CHANGE_COMPLETED,
+          ipAddress: params.ipAddress,
+          userAgent: params.userAgent,
         });
-        await this.cacheStore.del(`${OTP_ATTEMPT_KEY_PREFIX}:email_change:${params.userId}`);
-      },
+        // §10.3: the OLD address gets a 7-day revert code; the audit subject map follows.
+        await this.onEmailChanged?.(user, user.email, pendingEmail, { ipAddress: params.ipAddress, userAgent: params.userAgent });
+      }
+      return verified;
     });
 
     if (!result.success) {
@@ -320,17 +322,32 @@ export class CompleteEmailChangeUseCase {
       reason: 'credential_change',
     });
 
-    void this.auditRepo.create({
-      id: crypto.randomUUID(),
-      userId: params.userId,
-      eventType: AuditEventType.EMAIL_CHANGE_COMPLETED,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-    });
-    // §10.3: the OLD address gets a 7-day revert code; the audit subject map follows.
-    await this.onEmailChanged?.(user, user.email, pendingEmail, { ipAddress: params.ipAddress, userAgent: params.userAgent });
-
     return toRotatedSession(rotated.secret, rotated.session);
+  }
+
+  private verifyAndSwap(params: { userId: string; otp: string }, pendingEmail: string): Promise<{ success: boolean; reason?: string }> {
+    return this.verificationRepo.verifyEmailOtpTransaction({
+      userId: params.userId,
+      type: 'email_change',
+      verifyFn: async (otpHash: string, otpSecretKid: string) => {
+        const attemptKey = `${OTP_ATTEMPT_KEY_PREFIX}:email_change:${params.userId}`;
+        const attempts = await this.cacheStore.incr(attemptKey, OTP_EXPIRY_MINUTES * 60);
+        // Authenticated flow — accurate max-attempts error is safe here
+        // (userId comes from the caller's own session).
+        if (attempts > OTP_MAX_ATTEMPTS) {
+          throw new OtpError('Maximum verification attempts exceeded. Please request a new code.', 'OTP_MAX_ATTEMPTS');
+        }
+        return this.otpHasher.verify(otpHash, params.otp, otpSecretKid);
+      },
+      onSuccess: async (_tx) => {
+        await this.userRepo.update(params.userId, {
+          email: pendingEmail,
+          emailVerified: true,
+          pendingEmail: null,
+        });
+        await this.cacheStore.del(`${OTP_ATTEMPT_KEY_PREFIX}:email_change:${params.userId}`);
+      },
+    });
   }
 }
 

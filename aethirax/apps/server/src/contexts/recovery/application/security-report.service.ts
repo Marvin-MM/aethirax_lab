@@ -18,6 +18,7 @@ import type { IAuditLogRepository, IAuditSubjectMapRepository, IRateLimiter, IUs
 import { AuthError, RateLimitError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 import type { IBotProtection } from '../../platform/ports/bot-protection.port.js';
+import { immediateUnitOfWork, type IUnitOfWork } from '../../platform/ports/unit-of-work.port.js';
 
 export interface RequestMeta {
   ipAddress: string;
@@ -47,8 +48,13 @@ export class SecurityReportService {
       rate: { perIp: { max: number; windowMs: number }; perEmail: { max: number; windowMs: number } };
       /** Adaptive Turnstile challenge (§14.1). */
       bot?: IBotProtection;
+      uow?: IUnitOfWork;
     },
   ) {}
+
+  private get uow(): IUnitOfWork {
+    return this.deps.uow ?? immediateUnitOfWork;
+  }
 
   // ---------------------------------------------------------------------------
   // "This wasn't me"
@@ -66,31 +72,32 @@ export class SecurityReportService {
     for (const record of await this.deps.history.findOpenByOldEmail(email, new Date())) candidates.add(record.userId);
     for (const id of await this.deps.recoveryEmails.findUserIdsByActiveEmail(email)) candidates.add(id);
 
-    let userId: string | null = null;
-    for (const candidate of candidates) {
-      if (await this.deps.codes.consume(candidate, 'report', code)) {
-        userId = candidate;
-        break;
+    // Consuming the code, the report, the lockdown and its notice commit
+    // together: if any step fails, the code still works for a retry.
+    const userId = await this.uow.run(async () => {
+      for (const candidate of candidates) {
+        if (!(await this.deps.codes.consume(candidate, 'report', code))) continue;
+        await this.deps.reports.create({ userId: candidate, notificationType: null, ipAddress: meta.ipAddress, userAgent: meta.userAgent });
+        await this.deps.lockdown.lockdown(candidate, 'security_report', meta);
+        const user = await this.deps.users.findById(candidate);
+        if (user) {
+          await this.deps.notifier.notify({
+            type: 'security_lockdown',
+            userId: candidate,
+            recipients: [...new Set([user.email, email])],
+            occurredAt: new Date(),
+            eventId: crypto.randomUUID(),
+            details: { ipAddress: meta.ipAddress },
+          });
+        }
+        return candidate;
       }
-    }
+      return null;
+    });
     if (!userId) {
       this.auditFailure(current?.id ?? null, 'report', meta);
       await this.deps.bot?.recordFailure('security_report', meta.ipAddress, email);
       throw new SecurityCodeInvalidError();
-    }
-
-    await this.deps.reports.create({ userId, notificationType: null, ipAddress: meta.ipAddress, userAgent: meta.userAgent });
-    await this.deps.lockdown.lockdown(userId, 'security_report', meta);
-    const user = await this.deps.users.findById(userId);
-    if (user) {
-      await this.deps.notifier.notify({
-        type: 'security_lockdown',
-        userId,
-        recipients: [...new Set([user.email, email])],
-        occurredAt: new Date(),
-        eventId: crypto.randomUUID(),
-        details: { ipAddress: meta.ipAddress },
-      });
     }
   }
 
@@ -101,7 +108,11 @@ export class SecurityReportService {
    * Called when an e-mail change completes: the OLD address receives a
    * 12-digit revert code (7 days); the NEW address a plain confirmation.
    */
-  async recordEmailChange(user: { id: string }, oldEmail: string, newEmail: string, meta: RequestMeta): Promise<void> {
+  recordEmailChange(user: { id: string }, oldEmail: string, newEmail: string, meta: RequestMeta): Promise<void> {
+    return this.uow.run(() => this.recordEmailChangeInUnitOfWork(user, oldEmail, newEmail, meta));
+  }
+
+  private async recordEmailChangeInUnitOfWork(user: { id: string }, oldEmail: string, newEmail: string, meta: RequestMeta): Promise<void> {
     const code = generateSecurityCode();
     const { kid, hash } = this.deps.codes.hash(code);
     const record = await this.deps.history.create({ userId: user.id, oldEmail, newEmail, revertCodeHash: hash, revertCodeKid: kid, revertExpiresAt: new Date(Date.now() + SECURITY_CODE_TTL_SECONDS * 1000) });
@@ -140,10 +151,15 @@ export class SecurityReportService {
       // The old address now belongs to another account: support must resolve it.
       throw new AuthError('This change can no longer be undone automatically. Contact support.', 'CONFLICT', 409);
     }
+    // The revert, the lockdown, the notice and `user.email_changed` commit together (§12.1).
+    await this.uow.run(() => this.applyRevert(record, oldEmail, meta, now));
+  }
+
+  private async applyRevert(record: { id: string; userId: string }, oldEmail: string, meta: RequestMeta, now: Date): Promise<void> {
     if (!(await this.deps.history.markReverted(record.id, now))) throw new SecurityCodeInvalidError();
 
     await this.deps.users.update(record.userId, { email: oldEmail, emailVerified: true, pendingEmail: null });
-    await this.deps.auditSubjects.upsert(record.userId, oldEmail, meta.ipAddress).catch(() => undefined);
+    await this.deps.auditSubjects.upsert(record.userId, oldEmail, meta.ipAddress);
     await this.deps.lockdown.lockdown(record.userId, 'email_revert', meta, now);
     void this.deps.audit.create({
       id: crypto.randomUUID(),

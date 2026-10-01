@@ -44,6 +44,7 @@ import { AccountRecoveryService } from '../../contexts/recovery/application/acco
 import { AccountDeletionService } from '../../contexts/recovery/application/account-deletion.service.js';
 import { NewSignInDetector } from '../../contexts/session/application/new-sign-in-detector.js';
 import { logger } from '../logger.js';
+import type { IUnitOfWork } from '../../contexts/platform/ports/unit-of-work.port.js';
 
 export interface LifecycleServices {
   lockdown: AccountLockdownService;
@@ -83,8 +84,9 @@ export function wireLifecycle(params: {
   grants: IUserGrantRevoker;
   events: IProductEventPublisher;
   bot: IBotProtection;
+  uow: IUnitOfWork;
 }): LifecycleServices {
-  const { env, prisma, users, audit, notifier, sessions, events } = params;
+  const { env, prisma, users, audit, notifier, sessions, events, uow } = params;
 
   const emailCodes = new EmailCodeService({
     verifications: params.verifications,
@@ -95,7 +97,7 @@ export function wireLifecycle(params: {
     audit,
     sendRate: { max: env.RATE_LIMIT_VERIFY_EMAIL_MAX, windowMs: env.RATE_LIMIT_VERIFY_EMAIL_WINDOW_MS },
   });
-  const lockdown = new AccountLockdownService({ users, sessions, grants: params.grants, recoveries: params.recoveryRequests, events, audit });
+  const lockdown = new AccountLockdownService({ users, sessions, grants: params.grants, recoveries: params.recoveryRequests, events, audit, uow });
   const history = new PrismaEmailChangeHistoryRepository(prisma);
   const reports = new SecurityReportService({
     users,
@@ -114,6 +116,7 @@ export function wireLifecycle(params: {
       perEmail: { max: env.RATE_LIMIT_SECURITY_CODE_EMAIL_MAX, windowMs: 60 * 60 * 1000 },
     },
     bot: params.bot,
+    uow,
   });
   const recovery = new AccountRecoveryService({
     users,
@@ -153,6 +156,7 @@ export function wireLifecycle(params: {
     auditSubjects: params.auditSubjects,
     audit,
     purgeUserCache: async (userId) => { await params.redis.del(`user_session_version:${userId}`, `user_sessions:${userId}`); },
+    uow,
   });
 
   // Sign-in hooks: new-device notices and the §10.1 auto-cancel.

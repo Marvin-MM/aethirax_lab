@@ -9,7 +9,8 @@
  * For each revoked grant whose client registered a `backchannel_logout_uri`,
  * a Logout Token (JWT, typ `logout+jwt`, no `nonce`) is signed and enqueued
  * in the transactional outbox; delivery happens asynchronously and a failed
- * delivery never blocks the revocation.
+ * delivery never blocks the revocation. The grant update, the logout tokens
+ * and the `grant.revoked` events commit in one unit of work (§12.1).
  */
 import type { IClientRepository, IGrantRepository, ITokenSigner, RevokedGrant } from '../ports/oidc.ports.js';
 import type { IOutboxEventRepository } from '../../events/ports/outbox.port.js';
@@ -18,6 +19,7 @@ import { encryptWithKeyRing } from '../../../shared/crypto/encryption.js';
 import type { KeyLike } from '../../../shared/crypto/key-ring.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 import type { IProductEventPublisher } from '../../events/ports/product-events.port.js';
+import { immediateUnitOfWork, type IUnitOfWork } from '../../platform/ports/unit-of-work.port.js';
 
 export const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 const LOGOUT_TOKEN_TTL_SECONDS = 120;
@@ -46,9 +48,14 @@ export class GrantRevocationService {
     private readonly payloadKey: KeyLike,
     private readonly issuer: string,
     private readonly events?: IProductEventPublisher,
+    private readonly uow: IUnitOfWork = immediateUnitOfWork,
   ) {}
 
-  async revokeGrants(grantIds: readonly string[], reason: GrantRevocationReason, now: Date = new Date()): Promise<RevokedGrant[]> {
+  revokeGrants(grantIds: readonly string[], reason: GrantRevocationReason, now: Date = new Date()): Promise<RevokedGrant[]> {
+    return this.uow.run(() => this.revokeGrantsInUnitOfWork(grantIds, reason, now));
+  }
+
+  private async revokeGrantsInUnitOfWork(grantIds: readonly string[], reason: GrantRevocationReason, now: Date): Promise<RevokedGrant[]> {
     const revoked = await this.grants.revoke(grantIds, reason, now);
     if (revoked.length === 0) return revoked;
     for (const grant of revoked) {

@@ -9,15 +9,18 @@
  *   3. a pending e-mail change and an active Path B recovery are cancelled;
  *   4. a critical audit event and the `user.security_lockdown` product event.
  *
- * Sessions are revoked first: they are the live access. The steps span
- * Redis and PostgreSQL, so they cannot share one database transaction; each
- * is idempotent, and the audit event records the outcome.
+ * Sessions are revoked first: they are the live access (Redis, outside any
+ * database transaction; idempotent). Everything else — grants and their
+ * back-channel logout tokens, the account flags, the recovery cancellation
+ * and the product events — commits as one unit of work (§12.1); the audit
+ * event is written once it has committed.
  */
 import type { SessionService } from '../../session/application/session.service.js';
 import type { IProductEventPublisher } from '../../events/ports/product-events.port.js';
 import type { IRecoveryRequestRepository } from '../ports/recovery.ports.js';
 import type { IAuditLogRepository, IUserRepository } from '../../../ports/outbound/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import { immediateUnitOfWork, type IUnitOfWork } from '../../platform/ports/unit-of-work.port.js';
 
 /** Revokes a user's OIDC grants (implemented by the OIDC context). */
 export interface IUserGrantRevoker {
@@ -35,10 +38,15 @@ export class AccountLockdownService {
       recoveries: IRecoveryRequestRepository;
       events: IProductEventPublisher;
       audit: IAuditLogRepository;
+      uow?: IUnitOfWork;
     },
   ) {}
 
-  async lockdown(userId: string, cause: LockdownCause, meta: { ipAddress: string; userAgent: string }, now: Date = new Date()): Promise<void> {
+  lockdown(userId: string, cause: LockdownCause, meta: { ipAddress: string; userAgent: string }, now: Date = new Date()): Promise<void> {
+    return (this.deps.uow ?? immediateUnitOfWork).run(() => this.lockdownInUnitOfWork(userId, cause, meta, now));
+  }
+
+  private async lockdownInUnitOfWork(userId: string, cause: LockdownCause, meta: { ipAddress: string; userAgent: string }, now: Date): Promise<void> {
     const { handles } = await this.deps.sessions.revokeAll(userId, 'security_lockdown');
     // Grants outlive session idle expiry: revoke those not tied to a live session too.
     await this.deps.grants.revokeForUser(userId, 'security_lockdown');

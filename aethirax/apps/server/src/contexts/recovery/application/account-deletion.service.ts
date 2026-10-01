@@ -19,6 +19,7 @@ import type { IUserGrantRevoker } from './account-lockdown.service.js';
 import type { IAuditLogRepository, IAuditSubjectMapRepository, IUserRepository } from '../../../ports/outbound/index.js';
 import { NotFoundError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
+import { immediateUnitOfWork, type IUnitOfWork } from '../../platform/ports/unit-of-work.port.js';
 
 export const DELETION_GRACE_DAYS = 30;
 
@@ -40,11 +41,20 @@ export class AccountDeletionService {
       audit: IAuditLogRepository;
       /** Removes Redis state of a deleted user (session version counter). */
       purgeUserCache: (userId: string) => Promise<void>;
+      uow?: IUnitOfWork;
     },
   ) {}
 
+  private get uow(): IUnitOfWork {
+    return this.deps.uow ?? immediateUnitOfWork;
+  }
+
   /** Callers enforce the fresh step-up. */
-  async schedule(userId: string, meta: Meta, now: Date = new Date()): Promise<Date> {
+  schedule(userId: string, meta: Meta, now: Date = new Date()): Promise<Date> {
+    return this.uow.run(() => this.scheduleInUnitOfWork(userId, meta, now));
+  }
+
+  private async scheduleInUnitOfWork(userId: string, meta: Meta, now: Date): Promise<Date> {
     const user = await this.deps.users.findById(userId);
     if (!user) throw new NotFoundError('User');
     const hardDeleteAfter = new Date(now.getTime() + DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
@@ -74,7 +84,11 @@ export class AccountDeletionService {
   }
 
   /** "Restore my account" after credentials (+ second factor) in a hosted sign-in. */
-  async restore(userId: string, meta: Meta, now: Date = new Date()): Promise<void> {
+  restore(userId: string, meta: Meta, now: Date = new Date()): Promise<void> {
+    return this.uow.run(() => this.restoreInUnitOfWork(userId, meta, now));
+  }
+
+  private async restoreInUnitOfWork(userId: string, meta: Meta, now: Date): Promise<void> {
     const user = await this.deps.users.findById(userId);
     if (!user || user.status !== 'deletion_scheduled') return;
     await this.deps.users.update(userId, { status: 'active', deletionScheduledAt: null, hardDeleteAfter: null });
@@ -88,22 +102,27 @@ export class AccountDeletionService {
   async hardDeleteDue(now: Date = new Date()): Promise<number> {
     let deleted = 0;
     for (const userId of await this.deps.lifecycle.findDueForHardDelete(now, 100)) {
-      // The grants that define who hears about this user go with the user row.
-      const audience = await this.deps.events.audienceFor?.(userId);
-      if (!(await this.deps.lifecycle.hardDelete(userId, now))) continue;
-      deleted++;
-      await this.deps.auditSubjects.pseudonymize(userId).catch(() => undefined);
-      await this.deps.purgeUserCache(userId).catch(() => undefined);
-      await this.deps.audit.create({
-        id: crypto.randomUUID(),
-        userId,
-        eventType: AuditEventType.ACCOUNT_HARD_DELETED,
-        ipAddress: 'system',
-        userAgent: 'aethirax',
-        actorType: 'system',
-        severity: 'warning',
+      // Deletion, pseudonymisation and `user.deleted` commit together (§12.1).
+      const done = await this.uow.run(async () => {
+        // The grants that define who hears about this user go with the user row.
+        const audience = await this.deps.events.audienceFor?.(userId);
+        if (!(await this.deps.lifecycle.hardDelete(userId, now))) return false;
+        await this.deps.auditSubjects.pseudonymize(userId);
+        await this.deps.audit.create({
+          id: crypto.randomUUID(),
+          userId,
+          eventType: AuditEventType.ACCOUNT_HARD_DELETED,
+          ipAddress: 'system',
+          userAgent: 'aethirax',
+          actorType: 'system',
+          severity: 'warning',
+        });
+        await this.deps.events.publish({ type: 'user.deleted', userId, occurredAt: now, ...(audience && { audience }) });
+        return true;
       });
-      await this.deps.events.publish({ type: 'user.deleted', userId, occurredAt: now, ...(audience && { audience }) });
+      if (!done) continue;
+      deleted++;
+      await this.deps.purgeUserCache(userId).catch(() => undefined);
     }
     return deleted;
   }

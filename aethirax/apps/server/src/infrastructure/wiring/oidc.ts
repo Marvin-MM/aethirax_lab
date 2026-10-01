@@ -36,6 +36,7 @@ import { logger } from '../logger.js';
 import { AuditEventType } from '../../shared/types/index.js';
 import type { IProductEventPublisher } from '../../contexts/events/ports/product-events.port.js';
 import type { IFeatureGate } from '../../contexts/platform/ports/feature-gate.port.js';
+import type { IUnitOfWork } from '../../contexts/platform/ports/unit-of-work.port.js';
 
 export interface OidcServices {
   issuer: string;
@@ -80,6 +81,7 @@ export function wireOidc(params: {
   events: IProductEventPublisher;
   allowPrivateOutboundTargets: boolean;
   features: IFeatureGate;
+  uow: IUnitOfWork;
 }): OidcServices {
   const { env, prisma, redis, redisExec, users, audit, notifier, sessions, interactions, signIn } = params;
   const issuer = env.PUBLIC_ORIGIN;
@@ -106,7 +108,7 @@ export function wireOidc(params: {
   );
   const clientSecretKey = resolveKeyRing({ ringJson: env.CLIENT_SECRET_HMAC_KEY_RING, currentSecret: env.CLIENT_SECRET_HMAC_KEY });
   const authenticator = new ClientAuthenticator(clients, clientSecretKey);
-  const revocation = new GrantRevocationService(grants, clients, signingKeys, new PrismaOutboxEventRepository(prisma), audit, params.outboxPayloadKey, issuer, params.events);
+  const revocation = new GrantRevocationService(grants, clients, signingKeys, new PrismaOutboxEventRepository(prisma), audit, params.outboxPayloadKey, issuer, params.events, params.uow);
   const tokenIssuer = new TokenIssuer(signingKeys, registry, issuer, env.ID_TOKEN_TTL, accountApiResource);
 
   const authorization = new AuthorizationService({
@@ -143,15 +145,18 @@ export function wireOidc(params: {
   // (RP-initiated logout chooses its own scope, see LogoutService).
   sessions.setHooks({
     onSessionsRevoked: async (userId, handles, reason) => {
-      // §12.2 `session.revoked` for every ended session (the audience is
-      // every client with a grant for the user).
-      for (const handle of handles) {
-        await params.events.publish({ type: 'session.revoked', userId, occurredAt: new Date(), data: { sid: handle, reason } })
-          .catch((err: unknown) => logger.error({ err }, '[Events] session.revoked publish failed'));
-      }
-      if (reason === 'rp_logout') return;
+      // The sessions already ended in Redis (which no database transaction
+      // can include). Everything that follows from it — `session.revoked`
+      // events (§12.2, audience: every client with a grant for the user),
+      // the grant cascade and its back-channel logout tokens — commits as
+      // one unit of work.
       try {
-        await revocation.revokeForSessions(handles, grantReasonFor(reason));
+        await params.uow.run(async () => {
+          for (const handle of handles) {
+            await params.events.publish({ type: 'session.revoked', userId, occurredAt: new Date(), data: { sid: handle, reason } });
+          }
+          if (reason !== 'rp_logout') await revocation.revokeForSessions(handles, grantReasonFor(reason));
+        });
       } catch (err) {
         // The sessions are already gone; the grants must not silently survive.
         logger.error({ err, userId, handles, reason }, '[OIDC] grant cascade after session revocation failed');
