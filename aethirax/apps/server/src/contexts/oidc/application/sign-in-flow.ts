@@ -2,7 +2,8 @@
  * Hosted sign-in state machine (§7.4, §6.3, §6.5). The backend decides every
  * transition; the web app renders the step it is told to render.
  *
- *   show_login ──password──▶ [email unverified?] show_verify_email
+ *   show_login ──password / passkey / social──▶ [email unverified?] show_verify_email
+ *              ──social, e-mail of an existing account──▶ show_link_account
  *                            [second factor needed?] show_mfa
  *                            [material legal change?] show_terms
  *                            [credential reset required?] show_password_change
@@ -20,7 +21,8 @@
  * - Hosted signup is enumeration-safe: an existing address gets a
  *   notification e-mail and the browser sees the same verify step.
  */
-import type { IAuditLogRepository, IPasswordHasher, IUserRepository, IAuditSubjectMapRepository, IBreachChecker, IRecoveryCodeRepository } from '../../../ports/outbound/index.js';
+import type { IAuditLogRepository, IPasswordHasher, IUserRepository, IAuditSubjectMapRepository, IBreachChecker, IRecoveryCodeRepository, IOAuthAccountRepository, OAuthUserProfile } from '../../../ports/outbound/index.js';
+import type { OAuthProvider } from '../../../shared/types/index.js';
 import type { InteractionState } from '../domain/interaction.js';
 import { effectiveFactors, hasPrimaryFactor, hasSecondFactor } from '../domain/interaction.js';
 import type { InteractionService } from './interaction.service.js';
@@ -99,6 +101,7 @@ export class SignInFlow {
       legal: LegalService;
       sessions: SessionService;
       socialProviders: SocialProviderRegistry;
+      oauthAccounts: IOAuthAccountRepository;
       notifier: ISecurityNotifier;
       audit: IAuditLogRepository;
       auditSubjects: IAuditSubjectMapRepository;
@@ -142,7 +145,88 @@ export class SignInFlow {
     state.subject = { userId: user.id, email: user.email };
     state.factors = [...state.factors.filter((f) => f.method !== 'password'), { method: 'password' }];
     state.rememberMe = input.rememberMe;
+    await this.completePendingLink(state, user.id, user.email, ctx);
     return this.advance(state, ctx);
+  }
+
+  /**
+   * Social sign-in (§6.6) after the provider callback. Accounts are matched
+   * on (provider, provider user id) only:
+   * - a linked identity signs its account in (`fed`);
+   * - an unknown identity with a provider-verified e-mail that no account
+   *   uses creates an account (terms acceptance follows as a step);
+   * - an unknown identity whose e-mail belongs to an existing account is
+   *   held as a pending link until the user proves that account
+   *   (`show_link_account`); it is never merged on the e-mail alone.
+   */
+  async federatedLogin(state: InteractionState, provider: OAuthProvider, profile: OAuthUserProfile, ctx: RequestContext): Promise<FlowOutcome> {
+    const link = await this.deps.oauthAccounts.findByProvider(provider, profile.providerUserId);
+    if (link) {
+      const user = await this.deps.users.findById(link.userId);
+      if (!user || !user.isActive) throw new InvalidCredentialsError();
+      if (state.subject && state.subject.userId !== user.id) throw new InvalidCredentialsError();
+      state.subject = { userId: user.id, email: user.email };
+      state.factors = [...state.factors.filter((f) => f.method !== 'federated'), { method: 'federated', provider }];
+      delete state.pendingLink;
+      void this.deps.audit.create({ id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.OAUTH_LOGIN, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { provider, channel: 'hosted' } });
+      return this.advance(state, ctx);
+    }
+
+    if (!profile.emailVerified) {
+      throw new AuthError('Your account with this provider has no verified e-mail address. Verify it there, or sign up with your e-mail address.', 'OAUTH_EMAIL_NOT_VERIFIED', 400);
+    }
+    const email = Email.create(profile.email);
+    const owner = await this.deps.users.findByEmail(email.value);
+    if (owner) {
+      state.pendingLink = { provider, providerUserId: profile.providerUserId, email: owner.email };
+      state.subject = null;
+      state.factors = [];
+      await this.deps.interactions.save(state);
+      return { kind: 'step', step: { type: 'show_link_account', provider, masked_email: maskEmail(owner.email) } };
+    }
+
+    if (!(await this.deps.signupEnabled())) throw new AuthError('Sign-up is temporarily unavailable.', 'FEATURE_DISABLED', 503);
+    const userId = crypto.randomUUID();
+    const newUser = {
+      id: userId,
+      email: email.value,
+      passwordHash: null,
+      firstName: profile.firstName.trim() || 'User',
+      lastName: profile.lastName.trim(),
+      avatarUrl: profile.avatarUrl,
+      emailVerified: true,
+    };
+    const account = { id: crypto.randomUUID(), userId, provider, providerUserId: profile.providerUserId };
+    if (this.deps.oauthAccounts.createUserAndAccount) {
+      await this.deps.oauthAccounts.createUserAndAccount(newUser, account);
+    } else {
+      await this.deps.users.create(newUser);
+      await this.deps.oauthAccounts.create(account);
+    }
+    await this.deps.auditSubjects.upsert(userId, email.value, ctx.ipAddress).catch(() => undefined);
+    void this.deps.audit.create({ id: crypto.randomUUID(), userId, eventType: AuditEventType.SIGNUP, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { channel: 'hosted', provider } });
+
+    state.subject = { userId, email: email.value };
+    state.factors = [{ method: 'federated', provider }];
+    return this.advance(state, ctx);
+  }
+
+  /** "Use a different account": drops the pending provider link. */
+  async cancelPendingLink(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
+    delete state.pendingLink;
+    return this.advance(state, ctx);
+  }
+
+  /** The user proved the account a pending provider identity matched by e-mail: link it now. */
+  private async completePendingLink(state: InteractionState, userId: string, email: string, ctx: RequestContext): Promise<void> {
+    const pending = state.pendingLink;
+    if (!pending) return;
+    delete state.pendingLink;
+    if (pending.email.toLowerCase() !== email.toLowerCase()) return;
+    const existing = await this.deps.oauthAccounts.findByProvider(pending.provider as OAuthProvider, pending.providerUserId);
+    if (existing) return;
+    await this.deps.oauthAccounts.create({ id: crypto.randomUUID(), userId, provider: pending.provider as OAuthProvider, providerUserId: pending.providerUserId });
+    void this.deps.audit.create({ id: crypto.randomUUID(), userId, eventType: AuditEventType.OAUTH_LINK_ADDED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { provider: pending.provider, channel: 'hosted' } });
   }
 
   /**
@@ -166,6 +250,7 @@ export class SignInFlow {
     state.subject = { userId: user.id, email: user.email };
     state.factors = [...state.factors.filter((f) => f.method !== 'passkey'), { method: 'passkey', userVerified: verified.userVerified }];
     state.rememberMe = rememberMe;
+    await this.completePendingLink(state, user.id, user.email, ctx);
     void this.deps.audit.create({ id: crypto.randomUUID(), userId: user.id, eventType: AuditEventType.MFA_VERIFIED, ipAddress: ctx.ipAddress, userAgent: ctx.userAgent, metadata: { method: 'passkey', stage: 'sign_in', userVerified: verified.userVerified } });
     return this.advance(state, ctx);
   }
@@ -362,7 +447,10 @@ export class SignInFlow {
 
   /** The step the user must perform next, or null when the interaction can complete. */
   async nextStep(state: InteractionState, ctx: RequestContext): Promise<InteractionStep | null> {
-    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) return this.loginStep(state, ctx);
+    if (!state.subject || !hasPrimaryFactor(effectiveFactors(state))) {
+      if (state.pendingLink) return { type: 'show_link_account', provider: state.pendingLink.provider, masked_email: maskEmail(state.pendingLink.email) };
+      return this.loginStep(state, ctx);
+    }
 
     const user = await this.deps.users.findById(state.subject.userId);
     if (!user || !user.isActive) throw new InvalidCredentialsError();

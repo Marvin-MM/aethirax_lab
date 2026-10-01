@@ -18,6 +18,7 @@ import type {
   ICacheStore,
   IOAuthProvider,
   IPreAuthTokenStore,
+  OAuthUserProfile,
 } from '../../ports/outbound/index.js';
 import {
   AuthError,
@@ -36,7 +37,8 @@ import { assertLegacySecondStepPossible } from '../../contexts/credential/applic
 interface OAuthStateData {
   codeVerifier: string;
   provider: OAuthProvider;
-  flowType: 'login' | 'link' | 'step_up';
+  /** `interaction`: hosted sign-in (§6.6); the identity is resolved by the interaction, not here. */
+  flowType: 'login' | 'link' | 'step_up' | 'interaction';
   createdAt: string;
   nonce?: string;
   redirectMetadata?: Record<string, string>;
@@ -44,9 +46,19 @@ interface OAuthStateData {
   linkUserId?: string;
   /** Present only when OAuth is being used as a fresh re-authentication step-up. */
   stepUpUserId?: string;
+  /** Present only for hosted sign-in: the interaction the identity belongs to. */
+  interactionId?: string;
 }
 
-type OAuthCallbackResult = (
+/** Hosted sign-in callback: the verified identity, for the interaction to resolve. */
+export interface OAuthInteractionResult {
+  kind: 'interaction';
+  interactionId: string;
+  provider: OAuthProvider;
+  profile: OAuthUserProfile;
+}
+
+export type OAuthCallbackResult = (
   | { sessionSecret: string; sessionHandle: string; isNewUser: boolean; linked: false; stepUp: false }
   | { sessionSecret: null; sessionHandle: null; isNewUser: boolean; linked: false; stepUp: false; mfaRequired: true; preAuthToken: string }
   | { sessionSecret: null; sessionHandle: null; isNewUser: false; linked: true; stepUp: false }
@@ -69,8 +81,10 @@ export class OAuthAuthorizeUseCase {
     linkUserId?: string;
     /** Set only by the authenticated /oauth/:provider/step-up route. */
     stepUpUserId?: string;
+    /** Set only by the Interaction API (hosted sign-in). */
+    interactionId?: string;
   }): Promise<{ authUrl: string; state: string }> {
-    if (params.linkUserId && params.stepUpUserId) {
+    if ([params.linkUserId, params.stepUpUserId, params.interactionId].filter(Boolean).length > 1) {
       throw new AuthError('OAuth authorization can only start one flow at a time.', 'VALIDATION_ERROR', 400);
     }
 
@@ -82,12 +96,13 @@ export class OAuthAuthorizeUseCase {
     const stateData: OAuthStateData = {
       codeVerifier,
       provider: params.provider,
-      flowType: params.stepUpUserId ? 'step_up' : params.linkUserId ? 'link' : 'login',
+      flowType: params.interactionId ? 'interaction' : params.stepUpUserId ? 'step_up' : params.linkUserId ? 'link' : 'login',
       createdAt: new Date().toISOString(),
       ...(nonce !== undefined && { nonce }),
       ...(params.redirectMetadata !== undefined && { redirectMetadata: params.redirectMetadata }),
       ...(params.linkUserId !== undefined && { linkUserId: params.linkUserId }),
       ...(params.stepUpUserId !== undefined && { stepUpUserId: params.stepUpUserId }),
+      ...(params.interactionId !== undefined && { interactionId: params.interactionId }),
     };
     await this.cacheStore.set(
       `${OAUTH_STATE_KEY_PREFIX}:${state}`,
@@ -115,6 +130,19 @@ export class OAuthCallbackUseCase {
     private readonly secondFactors?: ISecondFactorInventory,
   ) {}
 
+  /**
+   * The provider returned an error (e.g. the user cancelled): the state is
+   * consumed, and a hosted sign-in learns which interaction to resume.
+   */
+  async abandon(provider: OAuthProvider, state: string): Promise<{ interactionId: string | null }> {
+    const stateKey = `${OAUTH_STATE_KEY_PREFIX}:${state}`;
+    const stateJson = this.cacheStore.getDel ? await this.cacheStore.getDel(stateKey) : await this.cacheStore.get(stateKey);
+    if (!this.cacheStore.getDel) await this.cacheStore.del(stateKey);
+    if (!stateJson) return { interactionId: null };
+    const stateData = JSON.parse(stateJson) as OAuthStateData;
+    return { interactionId: stateData.provider === provider && stateData.flowType === 'interaction' ? stateData.interactionId ?? null : null };
+  }
+
   async execute(params: {
     provider: OAuthProvider;
     code: string;
@@ -126,7 +154,9 @@ export class OAuthCallbackUseCase {
     currentSessionHandle?: string;
     /** Secret of the caller's current session, rotated out on a new sign-in. */
     currentSessionSecret?: string | null;
-  }): Promise<OAuthCallbackResult> {
+    /** False while the legacy direct-auth API is off: only hosted (interaction) flows may complete. */
+    legacyFlowsAllowed?: boolean;
+  }): Promise<OAuthCallbackResult | OAuthInteractionResult> {
     // 1. Validate state (CSRF protection) — one-time use, deleted immediately.
     const stateKey = `${OAUTH_STATE_KEY_PREFIX}:${params.state}`;
     const stateJson = this.cacheStore.getDel
@@ -142,6 +172,9 @@ export class OAuthCallbackUseCase {
     if (stateData.provider !== params.provider) {
       throw new AuthError('OAuth provider mismatch.', 'OAUTH_STATE_INVALID', 400);
     }
+    if (stateData.flowType !== 'interaction' && params.legacyFlowsAllowed === false) {
+      throw new AuthError('This sign-in API has been retired. Use the Aethirax OpenID Connect flow.', 'FEATURE_DISABLED', 410);
+    }
 
     // 2. Exchange code for tokens (Google: this also fully verifies the ID
     // token — signature, iss, aud, exp, and the nonce we sent — internally).
@@ -154,6 +187,10 @@ export class OAuthCallbackUseCase {
     // persisted (Priority 12).
     const profile = tokens.verifiedIdTokenProfile ?? (await oauthProvider.getUserProfile(tokens.accessToken));
 
+    if (stateData.flowType === 'interaction') {
+      if (!stateData.interactionId) throw new AuthError('Invalid or expired OAuth state. Please try again.', 'OAUTH_STATE_INVALID', 400);
+      return { kind: 'interaction', interactionId: stateData.interactionId, provider: params.provider, profile };
+    }
     if (stateData.stepUpUserId || stateData.flowType === 'step_up') {
       if (!stateData.stepUpUserId || params.currentUserId !== stateData.stepUpUserId || !params.currentSessionHandle) {
         throw new AuthError('OAuth step-up flow must be completed by the initiating authenticated user.', 'OAUTH_STATE_INVALID', 400);

@@ -8,6 +8,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { OAuthCallbackUseCase, OAuthAuthorizeUseCase } from '../../../src/application/use-cases/oauth.use-cases.js';
+import type { OAuthCallbackResult } from '../../../src/application/use-cases/oauth.use-cases.js';
 import {
   createMockUserRepo,
   createMockSessionStore,
@@ -146,7 +147,7 @@ describe('OAuth login resolves by provider identity, then verified email (Priori
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
     );
 
-    const result = await useCase.execute({ provider: 'google', code: 'c', state: 's1', userAgent: 'ua', ipAddress: '127.0.0.1' });
+    const result = (await useCase.execute({ provider: 'google', code: 'c', state: 's1', userAgent: 'ua', ipAddress: '127.0.0.1' })) as OAuthCallbackResult;
     expect(result.sessionSecret).toBeString();
     expect(result.isNewUser).toBe(false);
   });
@@ -187,7 +188,7 @@ describe('Explicit OAuth linking (Priority 12)', () => {
       userRepo, oauthAccountRepo, createMockSessionStore(), createMockAuditRepo(), cacheStore, () => provider,
     );
 
-    const result = await useCase.execute({ provider: 'google', code: 'c', state: 's1', currentUserId: 'u1', userAgent: 'ua', ipAddress: '127.0.0.1' });
+    const result = (await useCase.execute({ provider: 'google', code: 'c', state: 's1', currentUserId: 'u1', userAgent: 'ua', ipAddress: '127.0.0.1' })) as OAuthCallbackResult;
     expect(result.linked).toBe(true);
     expect(result.sessionSecret).toBeNull();
     expect(oauthAccountRepo.links).toEqual([
@@ -263,7 +264,7 @@ describe('OAuth step-up (Priority 11/12)', () => {
       currentSessionHandle: current.session.handle,
       userAgent: 'ua',
       ipAddress: '127.0.0.1',
-    });
+    }) as OAuthCallbackResult;
 
     expect(result.stepUp).toBe(true);
     expect(result.sessionSecret).toBeNull();

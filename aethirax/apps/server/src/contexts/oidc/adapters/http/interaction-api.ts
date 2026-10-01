@@ -30,6 +30,10 @@ import {
   recoveryEmailSchema,
   securityCodeSchema,
   passwordLoginSchema,
+  passwordResetConfirmSchema,
+  passwordResetRequestSchema,
+  SOCIAL_PROVIDERS,
+  type SocialStartResponse,
   signupSchema,
   startInteractionSchema,
   verifyCodeSchema,
@@ -56,6 +60,11 @@ import type { LogoutService } from '../../application/logout.service.js';
 import type { AccountRecoveryService } from '../../../recovery/application/account-recovery.service.js';
 import type { SecurityReportService } from '../../../recovery/application/security-report.service.js';
 import type { IClientRepository } from '../../ports/oidc.ports.js';
+import type { OAuthAuthorizeUseCase } from '../../../../application/use-cases/oauth.use-cases.js';
+import type { SocialProviderRegistry } from '../../../identity/application/social-provider-registry.js';
+import type { ConfirmPasswordResetUseCase, RequestPasswordResetUseCase } from '../../../../application/use-cases/password.use-cases.js';
+import type { IBotProtection } from '../../../platform/ports/bot-protection.port.js';
+import { AuthError } from '../../../../shared/errors/index.js';
 
 export const TRUSTED_CLIENT_IP_HEADER = 'x-aethirax-client-ip';
 export const TRUSTED_USER_AGENT_HEADER = 'x-aethirax-user-agent';
@@ -79,6 +88,11 @@ export interface InteractionApiDeps {
   perIpPerMinute: number;
   /** §14.3: `Idempotency-Key` honoured on recovery start. */
   idempotency: IIdempotencyStore;
+  /** Social sign-in inside interactions (§6.6). */
+  social: { authorize: OAuthAuthorizeUseCase; providers: SocialProviderRegistry };
+  /** Path A password reset by e-mail code (§10.1). */
+  passwordReset: { request: RequestPasswordResetUseCase; confirm: ConfirmPasswordResetUseCase };
+  bot?: IBotProtection;
   /** Mounts the account portal routes; receives the caller authentication check. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   accountPortal?: (authenticateCaller: (request: Request) => void) => Elysia<any>;
@@ -211,6 +225,23 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         return withInteraction(ctx, passwordLoginSchema, (state, rc) =>
           signIn.passwordLogin(state, { email: input.email, password: input.password, rememberMe: input.remember_me, ...(input.turnstile_token && { turnstileToken: input.turnstile_token }) }, rc));
       })
+      // Social sign-in: the web app sends the browser to `redirect_to`; the
+      // provider returns to the shared callback, which resumes this interaction.
+      .post('/interactions/:id/social/:provider', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const provider = ctx.params['provider'] ?? '';
+        if (!(SOCIAL_PROVIDERS as readonly string[]).includes(provider)) throw new AuthError('Unsupported sign-in provider.', 'OAUTH_PROVIDER_UNSUPPORTED', 400);
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        interactions.assertCsrf(state, parse(csrfOnlySchema, ctx.body).csrf_token);
+        await deps.social.providers.resolveEnabled(provider);
+        const { authUrl } = await deps.social.authorize.execute({ provider: provider as (typeof SOCIAL_PROVIDERS)[number], interactionId: state.id });
+        const response: SocialStartResponse = { interaction_id: state.id, redirect_to: authUrl };
+        return response;
+      })
+      .post('/interactions/:id/link/cancel', ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        return withInteraction(ctx, csrfOnlySchema, (state, rc) => signIn.cancelPendingLink(state, rc));
+      })
       .post('/interactions/:id/passkey/options', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
         const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
@@ -294,6 +325,22 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         const input = parse(securityCodeSchema, ctx.body);
         await deps.lifecycle.reports.revertEmailChange(input.email, input.code, await context(ctx));
         cookies.clearAll(ctx.set);
+        return { success: true };
+      })
+      // Path A (§10.1): both answers are generic (no account enumeration).
+      .post('/password-reset/request', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(passwordResetRequestSchema, ctx.body);
+        const rc = await context(ctx);
+        await deps.bot?.guard('password_reset', { ip: rc.ipAddress, account: input.email, token: input.turnstile_token ?? null });
+        await deps.passwordReset.request.execute({ email: input.email, ipAddress: rc.ipAddress, userAgent: rc.userAgent });
+        return { success: true };
+      })
+      .post('/password-reset/confirm', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const input = parse(passwordResetConfirmSchema, ctx.body);
+        const rc = await context(ctx);
+        await deps.passwordReset.confirm.execute({ email: input.email, otp: input.code, newPassword: input.new_password, ipAddress: rc.ipAddress, userAgent: rc.userAgent });
         return { success: true };
       })
       .post('/recovery/cancel', async ({ request, body, params, set }) => {

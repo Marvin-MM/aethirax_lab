@@ -5,6 +5,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { OAuthCallbackUseCase } from '../../../src/application/use-cases/oauth.use-cases.js';
+import type { OAuthCallbackResult } from '../../../src/application/use-cases/oauth.use-cases.js';
 import {
   createMockUserRepo,
   createMockSessionStore,
@@ -55,9 +56,9 @@ describe('OAuth state one-time use (Priority 9)', () => {
     const { useCase, cacheStore } = buildUseCase();
     await cacheStore.set('oauth_state:state-1', JSON.stringify({ codeVerifier: 'verifier', provider: 'google', flowType: 'login' }), 600);
 
-    const first = await useCase.execute({
+    const first = (await useCase.execute({
       provider: 'google', code: 'code-1', state: 'state-1', userAgent: 'ua', ipAddress: '127.0.0.1',
-    });
+    })) as OAuthCallbackResult;
     expect(first.sessionSecret).toBeString();
 
     await expect(

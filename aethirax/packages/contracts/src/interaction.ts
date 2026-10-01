@@ -197,3 +197,29 @@ export type RecoveryEmailRequest = z.infer<typeof recoveryEmailSchema>;
 /** "This wasn't me", e-mail revert and recovery cancellation: address + 12-digit code. */
 export const securityCodeSchema = z.object({ email, code: securityCode, turnstile_token: z.string().max(4096).optional() });
 export type SecurityCodeRequest = z.infer<typeof securityCodeSchema>;
+
+// ---------------------------------------------------------------------------
+// Social sign-in inside an interaction (§6.6, §17.3)
+// ---------------------------------------------------------------------------
+export const SOCIAL_PROVIDERS = ['google', 'github'] as const;
+export type SocialProvider = (typeof SOCIAL_PROVIDERS)[number];
+
+/** Response of `POST /interactions/:id/social/:provider`: send the browser to `redirect_to`. */
+export interface SocialStartResponse {
+  interaction_id: string;
+  redirect_to: string;
+}
+
+// ---------------------------------------------------------------------------
+// Password reset by e-mail code (Path A, §10.1) — no interaction or session.
+// Both answers are generic: they never reveal whether an account exists.
+// ---------------------------------------------------------------------------
+export const passwordResetRequestSchema = z.object({ email, turnstile_token: z.string().max(4096).optional() });
+export type PasswordResetRequest = z.infer<typeof passwordResetRequestSchema>;
+
+export const passwordResetConfirmSchema = z.object({
+  email,
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+  new_password: z.string().min(1).max(1024),
+});
+export type PasswordResetConfirm = z.infer<typeof passwordResetConfirmSchema>;

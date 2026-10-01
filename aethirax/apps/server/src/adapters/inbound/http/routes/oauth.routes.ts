@@ -11,7 +11,10 @@ import { requireStepUp } from '../middleware/step-up.middleware.js';
 import { successResponse } from '../middleware/error-handler.js';
 import { AuthError } from '../../../../shared/errors/index.js';
 import { resolveClientIp } from '../../../../shared/utils/client-ip.js';
-import type { OAuthAuthorizeUseCase, OAuthCallbackUseCase } from '../../../../application/use-cases/oauth.use-cases.js';
+import type { OAuthAuthorizeUseCase, OAuthCallbackUseCase, OAuthInteractionResult } from '../../../../application/use-cases/oauth.use-cases.js';
+import { parseCookieHeader } from '../../../../shared/http/cookies.js';
+import type { InteractionService } from '../../../../contexts/oidc/application/interaction.service.js';
+import type { SignInFlow } from '../../../../contexts/oidc/application/sign-in-flow.js';
 import type { VerifyMfaChallengeUseCase } from '../../../../application/use-cases/mfa.use-cases.js';
 import { appendSetCookie } from '../../../../shared/http/set-cookie.js';
 
@@ -25,6 +28,44 @@ interface OAuthRoutesDeps {
   /** Legacy shared cookie domain for the short-lived social pre-auth cookie. */
   legacyCookieDomain: string;
   isTrustedProxy: (ip: string) => boolean;
+  /** Hosted sign-in (§6.6): social identities resolved inside interactions. */
+  hosted: {
+    publicOrigin: string;
+    interactions: InteractionService;
+    signIn: SignInFlow;
+    /** False while the legacy direct-auth API is off or switched off. */
+    legacyFlowsAllowed: () => Promise<boolean>;
+  };
+}
+
+/** Where the browser goes after a hosted social callback, with the session cookie when sign-in completed. */
+async function resumeInteraction(
+  deps: OAuthRoutesDeps,
+  set: RedirectSet,
+  request: Request,
+  result: OAuthInteractionResult,
+  meta: { ipAddress: string; userAgent: string; currentSessionSecret: string | null },
+): Promise<string> {
+  const { publicOrigin, interactions, signIn } = deps.hosted;
+  const resume = `${publicOrigin}/login?interaction=${encodeURIComponent(result.interactionId)}`;
+  let state;
+  try {
+    state = await interactions.load(result.interactionId, parseCookieHeader(request.headers.get('cookie'))[deps.cookies.interactionCookieName]);
+  } catch {
+    return `${publicOrigin}/error?error=INTERACTION_NOT_FOUND`;
+  }
+  try {
+    const outcome = await signIn.federatedLogin(state, result.provider, result.profile, meta);
+    if (outcome.kind === 'complete') await deps.cookies.issue(set as { headers: Record<string, unknown> }, outcome.session, { legacy: false });
+    if (outcome.step.type === 'redirect') {
+      appendSetCookie(set as { headers: Record<string, unknown> }, deps.cookies.hostedCookie(deps.cookies.interactionCookieName, '', { httpOnly: true, maxAge: 0 }));
+      return outcome.step.location;
+    }
+    return resume;
+  } catch (err) {
+    const code = err instanceof AuthError ? err.code : 'OAUTH_ERROR';
+    return `${resume}&error=${encodeURIComponent(code)}`;
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -113,6 +154,12 @@ export function createOAuthRoutes(deps: OAuthRoutesDeps) {
       // Handle OAuth errors from provider
       if (query.error) {
         const error = encodeURIComponent(query.error as string);
+        const { interactionId } = typeof query.state === 'string' && query.state
+          ? await deps.oauthCallback.abandon(provider, query.state)
+          : { interactionId: null };
+        if (interactionId) {
+          return redirect(redirectSet, `${deps.hosted.publicOrigin}/login?interaction=${encodeURIComponent(interactionId)}&error=OAUTH_CANCELLED`);
+        }
         return redirect(redirectSet, `${deps.frontendAfterOAuthUrl}?error=${error}`);
       }
 
@@ -137,7 +184,16 @@ export function createOAuthRoutes(deps: OAuthRoutesDeps) {
           ...(auth?.userId !== undefined && { currentUserId: auth.userId }),
           ...(auth?.sessionHandle !== undefined && { currentSessionHandle: auth.sessionHandle }),
           currentSessionSecret: auth?.sessionSecret ?? null,
+          legacyFlowsAllowed: await deps.hosted.legacyFlowsAllowed(),
         });
+
+        if ('kind' in result) {
+          return redirect(redirectSet, await resumeInteraction(deps, redirectSet, request, result, {
+            ipAddress: ip,
+            userAgent: userAgent.slice(0, 512),
+            currentSessionSecret: auth?.sessionSecret ?? null,
+          }));
+        }
 
         const frontendUrl = result.returnTo ?? deps.frontendAfterOAuthUrl;
         if (result.stepUp) {

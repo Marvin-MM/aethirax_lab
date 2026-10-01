@@ -52,6 +52,12 @@ export interface InteractionState {
   reset?: { codeSent: boolean; emailVerified: boolean; passwordSet: boolean };
   /** Path B recovery progress (§10.1); purpose `recovery` only. */
   recovery?: RecoveryInteractionData;
+  /**
+   * A provider identity whose verified e-mail belongs to an existing account
+   * (§6.6): it is linked only after the user proves that account with its own
+   * sign-in method, never on the e-mail match alone.
+   */
+  pendingLink?: { provider: string; providerUserId: string; email: string };
 }
 
 export type RecoveryStage = 'email' | 'verify_primary' | 'verify_recovery_email' | 'waiting' | 'support' | 'set_password';

@@ -8,6 +8,7 @@ import type { IAuditSubjectMapRepository, IAuditLogRepository, IRateLimiter, IEm
 import { getPrismaClient } from '../adapters/outbound/persistence/prisma-client.js';
 import { PrismaUnitOfWork, withAmbientTransaction } from '../adapters/outbound/persistence/prisma-unit-of-work.js';
 import { UnitOfWorkAuditLogRepository } from '../adapters/outbound/persistence/unit-of-work-audit-log.repository.js';
+import type { IRecoveryRequestRepository } from '../contexts/recovery/ports/recovery.ports.js';
 import type { IUnitOfWork } from '../contexts/platform/ports/unit-of-work.port.js';
 import { PrismaUserRepository } from '../adapters/outbound/persistence/prisma-user.repository.js';
 import { PrismaOAuthAccountRepository } from '../adapters/outbound/persistence/prisma-oauth-account.repository.js';
@@ -163,6 +164,7 @@ export interface Container {
   lifecycle: LifecycleServices;
   // Phase 7: Account API
   accountApiService: AccountApiService;
+  recoveryRequestRepo: IRecoveryRequestRepository;
   // Phase 8: events
   events: EventServices;
   // Phase 9+: idempotency for mutating calls
@@ -562,6 +564,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     legal: legalService,
     sessions: sessionService,
     socialProviders,
+    oauthAccounts: oauthAccountRepo,
     notifier: securityNotifier,
     audit: auditRepo,
     auditSubjects: auditSubjectMapRepo,
@@ -670,6 +673,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     lifecycle,
     uow,
     accountApiService,
+    recoveryRequestRepo,
     events,
     idempotencyStore,
     killSwitches,

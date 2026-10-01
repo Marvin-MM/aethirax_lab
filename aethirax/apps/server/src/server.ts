@@ -88,6 +88,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
     .use(createLegacyApiPlugin({
       enabled: env.LEGACY_DIRECT_AUTH_API_ENABLED,
       isEngaged: (key) => container.killSwitches.isEngaged(key),
+      interactionCookieName: container.sessionCookies.interactionCookieName,
       migrationGuideUrl: `${env.PUBLIC_ORIGIN}/docs/integration-guide#migrating-from-the-legacy-cookie-validation-path`,
     }))
     .use(createResendWebhookRoutes({
@@ -224,6 +225,12 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
             cookies,
             legacyCookieDomain: env.COOKIE_DOMAIN,
             isTrustedProxy,
+            hosted: {
+              publicOrigin: env.PUBLIC_ORIGIN,
+              interactions: container.interactionService,
+              signIn: container.signInFlow,
+              legacyFlowsAllowed: async () => env.LEGACY_DIRECT_AUTH_API_ENABLED && !(await container.killSwitches.isEngaged('legacy_direct_auth_api')),
+            },
           }),
         )
         .use(
@@ -285,6 +292,9 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
     rateLimiter: container.rateLimiter,
     perIpPerMinute: env.RATE_LIMIT_INTERACTION_IP_MAX,
     idempotency: container.idempotencyStore,
+    social: { authorize: container.oauthAuthorizeUseCase, providers: container.socialProviders },
+    passwordReset: { request: container.requestPasswordResetUseCase, confirm: container.confirmPasswordResetUseCase },
+    bot: container.botProtection,
     accountPortal: (authenticateCaller) => createAccountPortalApi({
       authenticateCaller,
       cookies: container.sessionCookies,
@@ -302,6 +312,11 @@ export function createInternalServer(env: Env, container: Container): Elysia<any
       regenerateRecoveryCodes: container.regenerateRecoveryCodesUseCase,
       deletion: container.lifecycle.deletion,
       audit: container.auditRepo,
+      accountViews: container.accountApiService,
+      updateProfile: container.updateProfileUseCase,
+      changePassword: container.changePasswordUseCase,
+      recoveryEmail: container.recoveryEmailService,
+      recoveryRequests: container.recoveryRequestRepo,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }) as unknown as Elysia<any>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

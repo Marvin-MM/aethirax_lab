@@ -27,9 +27,22 @@ export function isLegacyDirectLoginPath(path: string): boolean {
   return DIRECT_LOGIN_ROUTES.some((pattern) => pattern.test(path));
 }
 
+/**
+ * The provider callback URL is shared with hosted sign-in (§6.6): a callback
+ * from a browser holding a hosted interaction cookie belongs to the hosted
+ * flow, not the legacy API. The callback use case still refuses legacy flow
+ * types while the legacy API is off, so the cookie cannot reopen them.
+ */
+function isHostedSocialCallback(path: string, cookieHeader: string | null, interactionCookieName: string | undefined): boolean {
+  if (!interactionCookieName || !cookieHeader || !/^\/api\/v1\/auth\/oauth\/[^/]+\/callback$/.test(path)) return false;
+  return cookieHeader.split(';').some((part) => part.trim().startsWith(`${interactionCookieName}=`));
+}
+
 export function createLegacyApiPlugin(params: {
   enabled: boolean;
   migrationGuideUrl: string;
+  /** Hosted interaction cookie name (shared provider callback URL). */
+  interactionCookieName?: string;
   /** Kill switches (§14.5): `legacy_direct_auth_api`, `social:<provider>`. */
   isEngaged?: (key: string) => Promise<boolean>;
 }) {
@@ -37,6 +50,7 @@ export function createLegacyApiPlugin(params: {
     .onRequest(async ({ request, set }) => {
       const path = new URL(request.url).pathname;
       if (!path.startsWith('/api/v1/')) return undefined;
+      if (isHostedSocialCallback(path, request.headers.get('cookie'), params.interactionCookieName)) return undefined;
       set.headers['Deprecation'] = `@${DEPRECATED_AT}`;
       set.headers['Link'] = `<${params.migrationGuideUrl}>; rel="deprecation"; type="text/html"`;
       // Route templates keep the metric's cardinality bounded.
