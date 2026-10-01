@@ -85,6 +85,8 @@ import { PrismaKillSwitchRepository } from '../contexts/platform/adapters/persis
 import { KillSwitchedEmailSender } from '../contexts/platform/adapters/kill-switched-email-sender.js';
 import { BotProtectionService } from '../contexts/platform/application/bot-protection.service.js';
 import { TurnstileVerifier } from '../contexts/platform/adapters/turnstile-verifier.js';
+import { PrismaAdminQueries } from '../contexts/admin/adapters/persistence/prisma-admin-queries.js';
+import type { IAdminQueries } from '../contexts/admin/ports/admin-queries.port.js';
 import { AuditChainVerifier } from '../contexts/audit/application/audit-chain-verifier.js';
 import { logger } from './logger.js';
 import { PrismaAuditChainReader } from '../contexts/audit/adapters/persistence/prisma-audit-chain.reader.js';
@@ -162,6 +164,7 @@ export interface Container {
   auditChainVerifier: AuditChainVerifier;
   killSwitches: KillSwitchService;
   botProtection: BotProtectionService;
+  adminQueries: IAdminQueries;
   // Sessions
   sessionService: SessionService;
   sessionCookies: SessionCookies;
@@ -646,6 +649,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
     idempotencyStore,
     killSwitches,
     botProtection,
+    adminQueries: new PrismaAdminQueries(prisma),
     auditChainVerifier: new AuditChainVerifier(new PrismaAuditChainReader(prisma), auditRepo, (message, details) => logger.error({ ...details, alert: 'critical' }, message)),
   };
 }

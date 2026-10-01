@@ -138,6 +138,8 @@ export const AuditEventType = {
   AUDIT_CHAIN_BROKEN: 'security.audit_chain_broken',
   KILL_SWITCH_CHANGED: 'kill_switch_changed',
   CHALLENGE_FAILED: 'challenge_failed',
+  ADMIN_ACTION: 'admin_action',
+  ADMIN_ACCESS_DENIED: 'admin_access_denied',
 } as const;
 
 export type AuditEventType = (typeof AuditEventType)[keyof typeof AuditEventType];

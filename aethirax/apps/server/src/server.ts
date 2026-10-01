@@ -27,6 +27,7 @@ import { createInteractionApi } from './contexts/oidc/adapters/http/interaction-
 import { createOidcRoutes, OIDC_PATH_PREFIXES } from './contexts/oidc/adapters/http/oidc-routes.js';
 import { createAccountPortalApi } from './contexts/account/adapters/http/account-portal-api.js';
 import { ACCOUNT_API_PREFIX, createAccountApi } from './contexts/account/adapters/http/account-api.js';
+import { ADMIN_API_PREFIX, createAdminApi } from './contexts/admin/adapters/http/admin-api.js';
 import { createResendWebhookRoutes } from './adapters/inbound/http/routes/resend-webhook.routes.js';
 import { getPrismaClient } from './adapters/outbound/persistence/prisma-client.js';
 
@@ -105,7 +106,34 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
       cookies,
     }))
     // --- CSRF (reads `auth` from the session plugin — registered after it) ---
-    .use(createCsrfPlugin({ cookies, allowedOrigins, exemptPathPrefixes: [...OIDC_PATH_PREFIXES, `${ACCOUNT_API_PREFIX}/`] }))
+    // Admin API: own cookie, own CSRF (session-bound token + exact Origin).
+    .use(createCsrfPlugin({ cookies, allowedOrigins, exemptPathPrefixes: [...OIDC_PATH_PREFIXES, `${ACCOUNT_API_PREFIX}/`, `${ADMIN_API_PREFIX}/`] }))
+    // --- Admin API v1 (§14.6) ---
+    .use(createAdminApi({
+      publicOrigin: env.PUBLIC_ORIGIN,
+      isAllowedIp: env.ADMIN_IP_ALLOWLIST.trim()
+        ? createTrustedProxyChecker(env.ADMIN_IP_ALLOWLIST.split(',').map((s) => s.trim()).filter(Boolean))
+        : null,
+      isTrustedProxy,
+      cookies,
+      sessions: container.sessionService,
+      users: container.userRepo,
+      csrfKeyRing: container.csrfKeyRing,
+      stepUp: container.stepUpUseCase,
+      passkeys: container.passkeyService,
+      clients: container.oidc.clients,
+      registration: container.oidc.registration,
+      webhooks: container.events.subscriptions,
+      webhookRepo: container.events.subscriptionRepo,
+      signingKeys: container.oidc.signingKeys,
+      revocation: container.oidc.revocation,
+      killSwitches: container.killSwitches,
+      recovery: container.lifecycle.recovery,
+      queries: container.adminQueries,
+      auditChain: container.auditChainVerifier,
+      idempotency: container.idempotencyStore,
+      audit: container.auditRepo,
+    }))
     // --- Account API (§11): bearer tokens only ---
     .use(createAccountApi({
       resource: env.ACCOUNT_API_RESOURCE ?? null,

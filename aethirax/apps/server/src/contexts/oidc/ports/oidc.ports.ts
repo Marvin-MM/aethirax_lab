@@ -22,8 +22,18 @@ export interface IClientRepository {
   findById(id: string): Promise<OAuthClient | null>;
   activeSecrets(clientInternalId: string, now: Date): Promise<ClientSecretRecord[]>;
   create(input: NewClientRecord): Promise<OAuthClient>;
-  addSecret(clientInternalId: string, secret: { secretHash: string; kid: string; expiresAt: Date | null }): Promise<void>;
+  addSecret(clientInternalId: string, secret: { secretHash: string; kid: string; expiresAt: Date | null }): Promise<string>;
+  listAll(): Promise<OAuthClient[]>;
+  update(clientInternalId: string, patch: ClientPatch): Promise<OAuthClient>;
+  setStatus(clientInternalId: string, status: 'active' | 'disabled'): Promise<void>;
+  /** Rotation: every secret except `keepIds` expires at `at`. */
+  expireSecretsExcept(clientInternalId: string, keepIds: readonly string[], at: Date): Promise<void>;
 }
+
+export type ClientPatch = Partial<Pick<OAuthClient,
+  'name' | 'branding' | 'allowedScopes' | 'allowedResources' | 'accessTokenAudience' | 'accessTokenTtlSeconds'
+  | 'refreshIdleTtlSeconds' | 'refreshAbsoluteTtlSeconds' | 'defaultAcr' | 'backchannelLogoutUri'
+  | 'redirectUris' | 'postLogoutRedirectUris' | 'returnUrls'>>;
 
 // ---------------------------------------------------------------------------
 // Grants and refresh tokens
@@ -71,6 +81,8 @@ export interface IGrantRepository {
   /** Active grants created under any of the given SSO sessions (optionally for one client). */
   findActiveBySessions(handles: readonly string[], clientInternalId?: string): Promise<GrantRecord[]>;
   findActiveByUser(userId: string, clientInternalId?: string): Promise<GrantRecord[]>;
+  /** Every active grant (batched), for key-compromise revocation. */
+  findAllActive(limit: number): Promise<GrantRecord[]>;
 }
 
 export interface RefreshTokenRecord {

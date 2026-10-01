@@ -127,7 +127,9 @@ export function createInteractionApi(deps: InteractionApiDeps) {
 
   async function respond(ctx: Ctx, state: InteractionState, outcome: FlowOutcome): Promise<InteractionResponse> {
     if (outcome.kind === 'complete') {
-      await cookies.issue(ctx.set, outcome.session, { legacy: false });
+      // An admin-class session gets its own cookie and leaves the SSO session untouched.
+      if (outcome.session.sessionClass === 'admin') cookies.issueAdmin(ctx.set, outcome.session.sessionSecret);
+      else await cookies.issue(ctx.set, outcome.session, { legacy: false });
     }
     // A redirect ends the interaction (completion, or an OAuth error to the client).
     if (outcome.step.type === 'redirect') setBindingCookie(ctx, '', 0);

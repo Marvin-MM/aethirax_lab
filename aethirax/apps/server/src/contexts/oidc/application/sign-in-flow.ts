@@ -430,7 +430,8 @@ export class SignInFlow {
       authEvents: state.factors,
       ipAddress: ctx.ipAddress,
       userAgent: ctx.userAgent,
-      replaceSecret: ctx.currentSessionSecret,
+      // An admin session sits beside the SSO session; it never rotates it out.
+      replaceSecret: state.purpose === 'admin_sign_in' ? null : ctx.currentSessionSecret,
     });
     const authn = issued.session.authentication;
     void this.deps.audit.create({
@@ -489,7 +490,7 @@ export class SignInFlow {
 
   /** Standalone sign-in: back to a same-origin path (open redirects are impossible). */
   private standaloneTarget(state: InteractionState): string {
-    const fallback = `${this.deps.publicOrigin}/account`;
+    const fallback = `${this.deps.publicOrigin}${state.purpose === 'admin_sign_in' ? '/admin' : '/account'}`;
     if (!state.returnTo) return fallback;
     try {
       const target = new URL(state.returnTo, this.deps.publicOrigin);

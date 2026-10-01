@@ -89,6 +89,16 @@ export class GrantRevocationService {
     return this.revokeGrants(active.map((g) => g.id), reason);
   }
 
+  /** Key compromise (§8.9 emergency rotation): every active grant, in batches. */
+  async revokeAll(reason: GrantRevocationReason, batchSize = 500): Promise<number> {
+    let total = 0;
+    for (;;) {
+      const batch = await this.grants.findAllActive(batchSize);
+      if (batch.length === 0) return total;
+      total += (await this.revokeGrants(batch.map((g) => g.id), reason)).length;
+    }
+  }
+
   /** One logout token per (client, session) pair. */
   private async enqueueBackchannelLogout(revoked: readonly RevokedGrant[], now: Date): Promise<void> {
     const seen = new Set<string>();

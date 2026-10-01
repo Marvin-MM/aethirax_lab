@@ -19,6 +19,7 @@ import type {
   SigningKeyRecord,
   SigningKeyStatus,
   NewClientRecord,
+  ClientPatch,
 } from '../../ports/oidc.ports.js';
 
 // ---------------------------------------------------------------------------
@@ -112,9 +113,59 @@ export class PrismaClientRepository implements IClientRepository {
     return toClient(row as NonNullable<ClientRow>);
   }
 
-  async addSecret(clientInternalId: string, secret: { secretHash: string; kid: string; expiresAt: Date | null }): Promise<void> {
-    await this.prisma.oAuthClientSecret.create({
+  async addSecret(clientInternalId: string, secret: { secretHash: string; kid: string; expiresAt: Date | null }): Promise<string> {
+    const row = await this.prisma.oAuthClientSecret.create({
       data: { client_id: clientInternalId, secret_hash: secret.secretHash, kid: secret.kid, expires_at: secret.expiresAt },
+    });
+    return row.id;
+  }
+
+  async listAll(): Promise<OAuthClient[]> {
+    const rows = await this.prisma.oAuthClient.findMany({ include: clientInclude, orderBy: { created_at: 'asc' } });
+    return rows.map((r) => toClient(r as NonNullable<ClientRow>));
+  }
+
+  async update(clientInternalId: string, patch: ClientPatch): Promise<OAuthClient> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.oAuthClient.update({
+        where: { id: clientInternalId },
+        data: {
+          ...(patch.name !== undefined && { name: patch.name }),
+          ...(patch.branding !== undefined && { branding: (patch.branding ?? undefined) as never }),
+          ...(patch.allowedScopes !== undefined && { allowed_scopes: patch.allowedScopes }),
+          ...(patch.allowedResources !== undefined && { allowed_resources: patch.allowedResources }),
+          ...(patch.accessTokenAudience !== undefined && { access_token_audience: patch.accessTokenAudience }),
+          ...(patch.accessTokenTtlSeconds !== undefined && { access_token_ttl_seconds: patch.accessTokenTtlSeconds }),
+          ...(patch.refreshIdleTtlSeconds !== undefined && { refresh_idle_ttl_seconds: patch.refreshIdleTtlSeconds }),
+          ...(patch.refreshAbsoluteTtlSeconds !== undefined && { refresh_absolute_ttl_seconds: patch.refreshAbsoluteTtlSeconds }),
+          ...(patch.defaultAcr !== undefined && { default_acr: patch.defaultAcr }),
+          ...(patch.backchannelLogoutUri !== undefined && { backchannel_logout_uri: patch.backchannelLogoutUri }),
+        },
+      });
+      if (patch.redirectUris) {
+        await tx.oAuthClientRedirectUri.deleteMany({ where: { client_id: clientInternalId } });
+        await tx.oAuthClientRedirectUri.createMany({ data: patch.redirectUris.map((uri) => ({ client_id: clientInternalId, uri })) });
+      }
+      if (patch.postLogoutRedirectUris) {
+        await tx.oAuthClientPostLogoutRedirectUri.deleteMany({ where: { client_id: clientInternalId } });
+        await tx.oAuthClientPostLogoutRedirectUri.createMany({ data: patch.postLogoutRedirectUris.map((uri) => ({ client_id: clientInternalId, uri })) });
+      }
+      if (patch.returnUrls) {
+        await tx.oAuthClientReturnUrl.deleteMany({ where: { client_id: clientInternalId } });
+        await tx.oAuthClientReturnUrl.createMany({ data: patch.returnUrls.map((uri) => ({ client_id: clientInternalId, uri })) });
+      }
+    });
+    return (await this.findById(clientInternalId))!;
+  }
+
+  async setStatus(clientInternalId: string, status: 'active' | 'disabled'): Promise<void> {
+    await this.prisma.oAuthClient.update({ where: { id: clientInternalId }, data: { status } });
+  }
+
+  async expireSecretsExcept(clientInternalId: string, keepIds: readonly string[], at: Date): Promise<void> {
+    await this.prisma.oAuthClientSecret.updateMany({
+      where: { client_id: clientInternalId, id: { notIn: [...keepIds] }, revoked_at: null, OR: [{ expires_at: null }, { expires_at: { gt: at } }] },
+      data: { expires_at: at },
     });
   }
 }
@@ -193,6 +244,11 @@ export class PrismaGrantRepository implements IGrantRepository {
     const rows = await this.prisma.oAuthGrant.findMany({
       where: { sso_session_handle: { in: [...handles] }, revoked_at: null, ...(clientInternalId && { client_id: clientInternalId }) },
     });
+    return rows.map(toGrant);
+  }
+
+  async findAllActive(limit: number): Promise<GrantRecord[]> {
+    const rows = await this.prisma.oAuthGrant.findMany({ where: { revoked_at: null }, orderBy: { created_at: 'asc' }, take: limit });
     return rows.map(toGrant);
   }
 

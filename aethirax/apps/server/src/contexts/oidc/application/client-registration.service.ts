@@ -12,10 +12,10 @@
 import { randomBytes } from 'node:crypto';
 import { clientBrandingSchema, validateRedirectUriForRegistration, type ClientBranding, type OAuthClient, type OAuthClientType } from '../domain/client.js';
 import { SUPPORTED_SCOPES } from '../domain/scopes.js';
-import type { IClientRepository } from '../ports/oidc.ports.js';
+import type { ClientPatch, IClientRepository } from '../ports/oidc.ports.js';
 import { hashClientSecret } from './client-authenticator.js';
 import type { KeyLike } from '../../../shared/crypto/key-ring.js';
-import { ValidationError } from '../../../shared/errors/index.js';
+import { NotFoundError, ValidationError } from '../../../shared/errors/index.js';
 import { validateOutboundUrl } from '../../events/domain/ip-ranges.js';
 
 const DAY = 24 * 60 * 60;
@@ -108,5 +108,63 @@ export class ClientRegistrationService {
     const { kid, hash } = hashClientSecret(clientSecret, this.secretKey);
     await this.clients.addSecret(client.id, { secretHash: hash, kid, expiresAt: null });
     return { client, clientSecret };
+  }
+
+  /** Admin API update (§14.6): same validation as registration for every field present. */
+  async update(clientId: string, patch: ClientPatch): Promise<OAuthClient> {
+    const client = await this.clients.findByClientId(clientId);
+    if (!client) throw new NotFoundError('Client');
+    const errors: string[] = [];
+    const uriCheck = (uri: string): void => {
+      const problem = validateRedirectUriForRegistration(client.type, uri);
+      if (problem) errors.push(`${uri}: ${problem}`);
+    };
+    if (patch.redirectUris) {
+      if (patch.redirectUris.length === 0) errors.push('at least one redirect URI is required');
+      patch.redirectUris.forEach(uriCheck);
+    }
+    patch.postLogoutRedirectUris?.forEach(uriCheck);
+    patch.returnUrls?.forEach((uri) => {
+      if (!uri.startsWith('https://')) errors.push(`${uri}: return URLs must use https`);
+    });
+    const unknownScopes = (patch.allowedScopes ?? []).filter((s) => !SUPPORTED_SCOPES.includes(s));
+    if (unknownScopes.length) errors.push(`unsupported scopes: ${unknownScopes.join(' ')}`);
+    if (patch.backchannelLogoutUri) {
+      const problem = validateOutboundUrl(patch.backchannelLogoutUri, { allowPrivate: this.options.allowPrivateOutboundTargets });
+      if (problem) errors.push(`backchannel_logout_uri ${problem}`);
+    }
+    if (patch.accessTokenTtlSeconds !== undefined && patch.accessTokenTtlSeconds < 300) errors.push('access token TTL must be at least 5 minutes');
+    let branding = patch.branding;
+    if (patch.branding) {
+      const parsed = clientBrandingSchema.safeParse({ ...patch.branding, display_name: patch.branding.display_name || patch.name || client.name });
+      if (parsed.success) branding = parsed.data;
+      else errors.push(...parsed.error.issues.map((i) => `branding: ${i.message}`));
+    }
+    if (errors.length) throw new ValidationError('Invalid client update', errors);
+    return this.clients.update(client.id, { ...patch, ...(branding !== undefined && { branding }) });
+  }
+
+  /**
+   * Secret rotation: a new secret is returned once; the previous one keeps
+   * working (at most two active) so the product can roll over without
+   * downtime; any older secret expires now.
+   */
+  async rotateSecret(clientId: string): Promise<{ client: OAuthClient; clientSecret: string }> {
+    const client = await this.clients.findByClientId(clientId);
+    if (!client) throw new NotFoundError('Client');
+    if (client.tokenEndpointAuthMethod === 'none') throw new ValidationError('Public clients have no secret', ['public client']);
+    const [previous] = await this.clients.activeSecrets(client.id, new Date());
+    const clientSecret = randomBytes(32).toString('base64url');
+    const { kid, hash } = hashClientSecret(clientSecret, this.secretKey);
+    const newId = await this.clients.addSecret(client.id, { secretHash: hash, kid, expiresAt: null });
+    await this.clients.expireSecretsExcept(client.id, [newId, ...(previous ? [previous.id] : [])], new Date());
+    return { client, clientSecret };
+  }
+
+  async setStatus(clientId: string, status: 'active' | 'disabled'): Promise<OAuthClient> {
+    const client = await this.clients.findByClientId(clientId);
+    if (!client) throw new NotFoundError('Client');
+    await this.clients.setStatus(client.id, status);
+    return { ...client, status };
   }
 }

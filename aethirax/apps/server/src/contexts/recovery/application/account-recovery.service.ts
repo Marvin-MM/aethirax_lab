@@ -45,7 +45,7 @@ import type {
 } from '../../../ports/outbound/index.js';
 import { assertPasswordNotBreached } from '../../../application/shared/breach-check.js';
 import { contextWordsFromEmail } from '../../../domain/value-objects/password-blocklist.js';
-import { AuthError, OtpError, RateLimitError } from '../../../shared/errors/index.js';
+import { AuthError, NotFoundError, OtpError, RateLimitError } from '../../../shared/errors/index.js';
 import { AuditEventType } from '../../../shared/types/index.js';
 import type { IBotProtection } from '../../platform/ports/bot-protection.port.js';
 
@@ -245,6 +245,43 @@ export class AccountRecoveryService {
     const request = used.refId ? await this.deps.requests.findById(used.refId) : null;
     if (!request || !isActiveRecovery(request)) throw invalid;
     await this.cancel(request, 'cancel_code', meta);
+  }
+
+  /**
+   * Support channel (§10.1, §14.6): an administrator approves a request after
+   * manual identity verification, recording HOW identity was verified. The
+   * waiting period still applies: approval is only possible once it is over,
+   * and the user then completes through the hosted flow (fresh primary code,
+   * new password).
+   */
+  async approveSupportRequest(id: string, verificationNote: string, meta: { ipAddress: string; userAgent: string; adminId: string }): Promise<void> {
+    const request = await this.deps.requests.findById(id);
+    if (!request || request.channel !== 'support' || request.status !== 'pending_wait') throw new NotFoundError('Pending support recovery request');
+    if (Date.now() < request.availableAt.getTime()) {
+      throw new AuthError('The waiting period of this request is not over yet.', 'CONFLICT', 409);
+    }
+    if (!(await this.deps.requests.transition(id, ['pending_wait'], 'ready'))) throw new NotFoundError('Pending support recovery request');
+    void this.deps.audit.create({
+      id: crypto.randomUUID(),
+      userId: request.userId,
+      eventType: AuditEventType.RECOVERY_REQUEST_READY,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      actorType: 'admin',
+      severity: 'critical',
+      metadata: { requestId: id, channel: 'support', approvedBy: meta.adminId, verificationNote },
+    });
+  }
+
+  async rejectSupportRequest(id: string, note: string, meta: { ipAddress: string; userAgent: string; adminId: string }): Promise<void> {
+    const request = await this.deps.requests.findById(id);
+    if (!request || request.channel !== 'support' || !isActiveRecovery(request)) throw new NotFoundError('Active support recovery request');
+    await this.cancel(request, 'support_rejected', meta);
+    void this.deps.audit.create({
+      id: crypto.randomUUID(), userId: request.userId, eventType: AuditEventType.RECOVERY_REQUEST_CANCELLED,
+      ipAddress: meta.ipAddress, userAgent: meta.userAgent, actorType: 'admin', severity: 'warning',
+      metadata: { requestId: id, rejectedBy: meta.adminId, note },
+    });
   }
 
   /** §10.1: a successful second-factor sign-in cancels a pending request. */

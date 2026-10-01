@@ -63,6 +63,8 @@ export class SessionCookies {
   readonly sessionCookieName: string;
   readonly csrfCookieName: string;
   readonly interactionCookieName: string;
+  /** Staff administrator session (§14.6): separate from the SSO session, SameSite=Strict. */
+  readonly adminCookieName: string;
   readonly legacyCsrfCookieName: string;
 
   constructor(private readonly config: SessionCookieConfig) {
@@ -71,6 +73,7 @@ export class SessionCookies {
     this.sessionCookieName = `${prefix}aethirax_session`;
     this.csrfCookieName = `${prefix}aethirax_csrf`;
     this.interactionCookieName = `${prefix}aethirax_interaction`;
+    this.adminCookieName = `${prefix}aethirax_admin`;
     // Legacy readable CSRF cookie: a shared Domain forbids __Host-.
     this.legacyCsrfCookieName = config.legacy.domain ? 'csrf' : config.legacy.secure ? '__Host-csrf' : 'csrf';
   }
@@ -105,6 +108,15 @@ export class SessionCookies {
     appendSetCookie(set, this.hostedCookie(this.csrfCookieName, '', { httpOnly: false, maxAge: 0 }));
   }
 
+  /** The admin-class session cookie (never persistent, never shared with the SSO session). */
+  issueAdmin(set: HeaderBag, secret: string): void {
+    appendSetCookie(set, this.hostedCookie(this.adminCookieName, secret, { httpOnly: true, maxAge: null, sameSite: 'Strict' }));
+  }
+
+  clearAdmin(set: HeaderBag): void {
+    appendSetCookie(set, this.hostedCookie(this.adminCookieName, '', { httpOnly: true, maxAge: 0, sameSite: 'Strict' }));
+  }
+
   clearLegacy(set: HeaderBag): void {
     appendSetCookie(set, this.legacyCookie(this.config.legacy.name, '', { httpOnly: true, maxAge: 0 }));
   }
@@ -125,13 +137,13 @@ export class SessionCookies {
     return token;
   }
 
-  hostedCookie(name: string, value: string, options: { httpOnly: boolean; maxAge: number | null }): string {
+  hostedCookie(name: string, value: string, options: { httpOnly: boolean; maxAge: number | null; sameSite?: 'Lax' | 'Strict' }): string {
     return [
       `${name}=${value}`,
       options.httpOnly ? 'HttpOnly' : '',
       this.hostedSecure ? 'Secure' : '',
       'Path=/',
-      'SameSite=Lax',
+      `SameSite=${options.sameSite ?? 'Lax'}`,
       options.maxAge !== null ? `Max-Age=${options.maxAge}` : '',
     ].filter(Boolean).join('; ');
   }

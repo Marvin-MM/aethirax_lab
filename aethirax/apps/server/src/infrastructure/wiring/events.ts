@@ -20,6 +20,7 @@ import { DeliveryWorker } from '../../contexts/events/application/delivery-worke
 
 export interface EventServices {
   publisher: OutboxProductEventPublisher;
+  subscriptionRepo: PrismaWebhookSubscriptionRepository;
   subscriptions: WebhookSubscriptionService;
   worker: DeliveryWorker;
 }
@@ -43,5 +44,5 @@ export function wireEvents(params: { env: Env; prisma: PrismaClientType; audit: 
     payloadKey: params.outboxPayloadKey,
     audit,
   });
-  return { publisher, subscriptions, worker };
+  return { publisher, subscriptionRepo, subscriptions, worker };
 }
