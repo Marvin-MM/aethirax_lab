@@ -165,8 +165,9 @@ export function createMockVerificationRepo(overrides: Partial<IVerificationRepos
     markPhoneVerificationUsed: async () => {},
     verifyPhoneOtpTransaction: async ({ verifyFn, onSuccess }) => {
       const verified = await verifyFn('mock-hash', 'v1');
-      if (verified) await onSuccess(null);
-      return { success: verified };
+      if (!verified) return { success: false, reason: 'invalid' };
+      await onSuccess(null);
+      return { success: true, email: 'user@example.com', phoneNumber: '+256700000000', previousPhone: null };
     },
     deleteExpiredAndUsedBefore: async () => 0,
     ...overrides,

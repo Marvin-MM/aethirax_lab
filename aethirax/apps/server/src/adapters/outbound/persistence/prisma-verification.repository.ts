@@ -7,6 +7,7 @@ import type {
   IVerificationRepository,
   CreateEmailVerificationInput,
   CreatePhoneVerificationInput,
+  PhoneVerificationResult,
 } from '../../../ports/outbound/index.js';
 import {
   EmailVerification,
@@ -225,8 +226,8 @@ export class PrismaVerificationRepository implements IVerificationRepository {
     userId: string;
     verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
-  }): Promise<{ success: boolean; reason?: string }> {
-    let result: { success: boolean; reason?: string } = { success: false, reason: 'not_found' };
+  }): Promise<PhoneVerificationResult> {
+    let result: PhoneVerificationResult = { success: false, reason: 'not_found' };
 
     await this.prisma.$transaction(
       async (tx) => {
@@ -278,6 +279,11 @@ export class PrismaVerificationRepository implements IVerificationRepository {
           WHERE id = ${row.id}::uuid
         `;
 
+        // The number being replaced (for the owner's change notice).
+        const [owner] = await tx.$queryRaw<{ email: string; phone_number: string | null; phone_verified: boolean }[]>`
+          SELECT email, phone_number, phone_verified FROM users WHERE id = ${params.userId}::uuid
+        `;
+
         // Priority 10: the verified number is written to users here, on
         // confirmation only — never eagerly at request time (see
         // SendPhoneVerificationUseCase). If another user won the race and
@@ -301,7 +307,12 @@ export class PrismaVerificationRepository implements IVerificationRepository {
 
         await params.onSuccess(tx);
 
-        result = { success: true };
+        result = {
+          success: true,
+          email: owner?.email ?? '',
+          phoneNumber: row.phone_number,
+          previousPhone: owner?.phone_verified && owner.phone_number && owner.phone_number !== row.phone_number ? owner.phone_number : null,
+        };
       },
       {
         isolationLevel: 'Serializable',

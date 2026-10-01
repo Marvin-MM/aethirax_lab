@@ -92,31 +92,31 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Requirement | Status | Where |
 |---|---|---|
 | Bun workspace `apps/*`, `packages/*`, root lockfile, `tsconfig.base.json` | present | `package.json`, `bun.lock`, `tsconfig.base.json` |
-| `@aethirax/proto` with legacy + v1 protos | partial (legacy only; v1 in Phase 9) | `packages/proto` |
-| `@aethirax/contracts` (types/Zod only) | partial (error codes; schemas added per phase) | `packages/contracts` |
+| `@aethirax/proto` with legacy + v1 protos | present | `packages/proto` (`auth.proto`, `aethirax/identity/v1/*`) |
+| `@aethirax/contracts` (types/Zod only) | present | `packages/contracts` (error codes, Interaction API schemas) |
 | `infra/docker` compose (server, postgres, redis, migrate job) | present | `infra/docker/docker-compose.yml` |
-| `infra/proxy`, `apps/web` | missing (Phase 12) | — |
-| Bounded contexts under `src/contexts/*` | partial (lint rules in place; contexts added as touched) | `eslint.config.js` |
+| `infra/proxy`, `apps/web` | deferred to Phase 12 (frontend stage, after the backend gate) | — |
+| Bounded contexts under `src/contexts/*` | present | 12 contexts; layering enforced by `import/no-restricted-paths` with the TypeScript resolver; pre-context code moves when substantially changed (D13) |
 
 ### 2.1 Phase 1: prior remediation baseline (§5)
 | Requirement | Status | Where / gap |
 |---|---|---|
 | Redis down → session validation fails closed; no JWT fallback; `/health/ready` unhealthy | present | one shared breaker for every Redis adapter (`circuit-breaker-session.store.ts` `withBreaker`, wired in `container.ts`); fails closed with 503 |
-| Safe mappers (`toPublicUser`), no Prisma `$use`, no secrets in responses | partial | `application/mappers/public-user.mapper.ts`; **`GET /sessions` returns raw session IDs** |
-| Append-only audit (trigger), no row modification, subject map pseudonymisation, no cascade users→audit | partial | UPDATE/DELETE/TRUNCATE triggers; `audit_logs.user_id` FK dropped (migration `…p1_baseline_hardening`); `pseudonymize()` wired in Phase 6 (deletion) |
+| Safe mappers (`toPublicUser`), no Prisma `$use`, no secrets in responses | present | `application/mappers/public-user.mapper.ts`; `GET /sessions` returns public handles and masked IPs (Phase 3, R1) |
+| Append-only audit (trigger), no row modification, subject map pseudonymisation, no cascade users→audit | present | UPDATE/DELETE/TRUNCATE triggers; FK-free `audit_logs.user_id`; `pseudonymize()` on hard delete (Phase 6); hash chain (Phase 10) |
 | Session rotation after login / OAuth / sensitive changes | present | `SessionService.issue(replaceSecret)` (login, MFA completion, social, hosted sign-in) and `rotateAfterSensitiveChange` (password, e-mail) |
 | Idle + absolute lifetimes | present | per session class, atomic sliding refresh capped by the absolute expiry |
 | Revoke-all via Redis `user_session_version`; DB copy recovery-only; sorted-set index with pruning | present | `version-recovering-session.store.ts` re-seeds from the DB copy only on a Redis miss; RBAC deactivation/role change bumps the Redis counter; account state cached (`account-state.service.ts`) so Postgres stays off the hot path |
 | NIST password policy, HIBP k-anonymity, local blocklist fallback, `password_upgrade_required` | present | NFKC at every verify site (`Password.fromRaw`); `domain/value-objects/password-blocklist.ts` always checked and the outage fallback (`application/shared/breach-check.ts`) |
 | OTP: 6-digit, randomInt, HMAC+kid, constant-time, supersede, attempt counter, one-time, row lock | present | `shared/crypto/otp-generator.ts`, `hmac-otp.hasher.ts`, `prisma-verification.repository.ts` |
-| Layered rate limiting, progressive backoff, generic responses, dummy hash, stricter in-memory fallback | partial | in-memory fallback bounded (sweep + fail-closed key cap); all Redis limiters behind the breaker; sliding windows in Phase 10; legacy signup 409 kept deliberately (see R5) |
+| Layered rate limiting, progressive backoff, generic responses, dummy hash, stricter in-memory fallback | present | sliding-window Lua limiter (Phase 10) behind the breaker; bounded in-memory fallback; the deprecated legacy signup keeps its 409 deliberately (R5, accepted) |
 | Signed double-submit CSRF bound to the session, rotated; Origin/Referer allowlist | present | `csrf.middleware.ts` |
-| Pending email/phone change; old email notified | partial | no phone-change notification |
+| Pending email/phone change; old email notified | present | e-mail: request + completion notices with revert code (Phase 6); phone: `phone_changed` notice to the account e-mail when a verified number is replaced (`ConfirmPhoneVerificationUseCase`, `phone-change-notice.test.ts`) |
 | TOTP + recovery codes; step-up for activation; single pending factor; bound single-use pre-auth token | present | pre-auth token bound to an HttpOnly browser-binding cookie + User-Agent hash (`auth.routes.ts`, `mfa.use-cases.ts`); activation atomically revokes the previous active factor |
 | Google ID token (sig, iss, aud, exp, nonce); GitHub verified primary email; OAuth signup requires verified email; no link by email; no provider tokens; exact redirect; one-time state | present | nonce mandatory; GitHub PKCE S256; no offline/consent; provider error bodies no longer logged |
 | Resend-only outbox, `SKIP LOCKED`, OTPs cleared after send | present | lease-owned writes (`lease_id`), redaction on every terminal state, HTML-escaped templates |
 | gRPC mTLS allowlist, rotatable secret, per-method scopes, deadlines, enriched `ValidateSessionCookie` | present | CN + DNS/URI SAN identities; default-deny scopes validated at startup; graceful shutdown; `BatchGetUsers` capped at 100; service actor audited |
-| Pinned deps, frozen lockfile in CI, migrations as a one-off job, trusted proxy, rotatable keys | partial | pins, one-off migrate target and trusted proxy present; CI missing (Phase 10) |
+| Pinned deps, frozen lockfile in CI, migrations as a one-off job, trusted proxy, rotatable keys | present | exact pins; `.github/workflows/aethirax-ci.yml` (frozen install, SHA-pinned actions); `migrate` image target; key rings everywhere |
 | Log redaction of every secret field | present | deep, case-insensitive key redaction on every record (`infrastructure/observability/redaction.ts`); automated log scan at the gate |
 
 ### 2.2 Phase 2: identity and credentials (§6)
@@ -126,10 +126,10 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | `AuthenticationContext` (`auth_time`, `amr`, `acr`, `last_step_up_at`); AAL1/AAL2 only; email/SMS OTP never a factor; RFC 8176 AMR + `fed` (+ documented `rc`) | present | `contexts/credential/domain/{assurance,authentication-context}.ts`; recorded on every session and step-up; legacy numeric `aal` derived from `acr` |
 | Unverified login → `verify_email_required` interaction; generic unauthenticated errors | present | hosted sign-in pauses at `show_verify_email` (`sign-in-flow.ts`); OIDC authorization reuses it (Phase 4); legacy direct login unchanged (D12) |
 | Recovery email (`user_recovery_emails`), step-up + verification, primary notified | present | `contexts/identity/application/recovery-email.use-cases.ts`; pending until verified; frozen during Path B via `ISensitiveChangeGuard` (Phase 6) |
-| `legal_documents`, `terms_acceptances` (append-only, retained); acceptance at signup; material change interrupts authorization | partial | `contexts/legal/*` (rules, publish, accept, required; append-only trigger); signup/authorization steps wired in Phases 3–4 |
+| `legal_documents`, `terms_acceptances` (append-only, retained); acceptance at signup; material change interrupts authorization | present | `contexts/legal/*`; hosted signup acceptance and the `show_terms` step (`sign-in-flow.ts`) on the next authorization |
 | Social provider registry with kill-switch hook; Apple-ready port | present | `contexts/identity/application/social-provider-registry.ts` |
 | Staff administrator flag (not a product role) | present | `users.is_staff_admin`, `staff-admin-bootstrap.ts` (promote-only, audited) |
-| Security notification foundation (§10.5 set completed in Phase 6) | partial | `contexts/notification/*` (outbox-backed, idempotent, no secrets/action links) |
+| Security notification foundation (§10.5 set completed in Phase 6) | present | `contexts/notification/*` (outbox-backed, idempotent, no secrets/action links) |
 
 ### 2.3 Phase 3: sessions and SSO (§7)
 | Requirement | Status | Where |
@@ -193,7 +193,7 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | E-mail change revert window: `email_change_history`, 12-digit revert code to the old address (7 days), revert restores + revokes + forces reset, purge after the window | present | `SecurityReportService.recordEmailChange/revertEmailChange`, Interaction API `/security/email-revert`, maintenance job |
 | Deletion: step-up soft delete (+30 d), sessions and grants revoked, `user.deletion_scheduled`; restore via hosted sign-in (credentials + second factor); idempotent hard delete keeping FK-free audit / terms / security reports, subject map pseudonymised, `user.deleted`, address reusable | present | `account-deletion.service.ts`, `prisma-user-lifecycle.repository.ts`, portal `POST /account/delete`, `/interactions/:id/restore` |
 | Complete security notification set (§10.5), each with a report code, no secrets, no action links | present | `OutboxSecurityNotifier`, `render-security-notification.ts`, `NewSignInDetector` (new device/country), password/e-mail/sessions/recovery/deletion triggers |
-| Product events (`user.security_lockdown`, `user.deletion_scheduled`, `user.deleted`, …) | partial | `IProductEventPublisher`; interim audit-log publisher until the Phase 8 webhook fan-out |
+| Product events (`user.security_lockdown`, `user.deletion_scheduled`, `user.deleted`, …) | present | `IProductEventPublisher` → `OutboxProductEventPublisher` (Phase 8 webhook fan-out) |
 | §10.6 tests (Path B incl. auto-cancel and blocked changes, lockdown + forced reset, revert, soft/restore/hard delete, one notification per trigger) | present | `tests/integration/phase6-lifecycle.test.ts`, `tests/unit/contexts/recovery-domain.test.ts` |
 
 ### 2.7 Phase 7: Account API (§11)
@@ -204,7 +204,7 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | `/me`, `/sessions` (handle, device, coarse location, masked IP, class, acr, `is_current` from `sid`, apps per session), `DELETE /sessions/{handle}` (cascade + back-channel), `POST /sessions/revoke-others`, `/apps` (grouped by client), `DELETE /apps/{client_id}` (refused for the caller), `/security` (no secrets / credential IDs), `/activity` (keyset-paginated, masked IPs) | present | `contexts/account/application/account-api.service.ts` |
 | Revocations require `auth_time` ≤ 12 h, else RFC 9470 `insufficient_user_authentication` with `max_age` | present | `account-api.ts` (`REVOCATION_MAX_AUTH_AGE_SECONDS`) |
 | No Account API endpoints for sensitive changes; hosted deep links with exact-match `return_to` (`oauth_client_return_urls`) and client branding | present | Interaction API `GET /clients/:client_id/return-target` |
-| OpenAPI documentation | missing | Phase 11 (`docs/openapi/`) |
+| OpenAPI documentation | present | `docs/openapi/account-api.yaml`; drift test `phase11-openapi.test.ts` |
 | §11.5 tests (audience, scope, BOLA for every `{handle}`/`{client_id}`, `is_current`, back-channel on revoke, step-up challenge, no secrets) | present | `tests/integration/phase7-account-api.test.ts` |
 
 ### 2.8 Phase 8: events, webhooks and back-channel delivery (§12)
@@ -216,8 +216,8 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Signature `t=…,kid=…,v1=HMAC(t.body)`, 5-minute tolerance; at-least-once, dedupe on `event_id`, unordered, 24 h retries then dead-letter (audited) | present | `domain/webhook.ts`, `application/delivery-worker.ts`, `docs/webhooks.md` |
 | Back-channel logout POST (form-encoded `logout_token`), outcomes recorded, token redacted after delivery, never blocks revocation | present | `DeliveryWorker` |
 | SSRF: HTTPS, registration-time validation, send-time DNS resolution with every address vetted and the connection pinned (no rebinding), no redirects, short timeouts, bodies discarded; dev flag refused in production | present | `domain/ip-ranges.ts`, `adapters/http/safe-http-client.ts`, `WEBHOOK_ALLOW_PRIVATE_TARGETS` |
-| Subscriptions managed through the Admin API | partial | `WebhookSubscriptionService` (create / rotate / disable); Admin API routes in Phase 10 |
-| Events written in the same database transaction as the change | partial | Events are enqueued immediately after the change, in the same request; a crash between the two can drop an event (see R20) |
+| Subscriptions managed through the Admin API | present | `/api/admin/v1/clients/:client_id/webhooks`, `/webhooks/:id/{rotate-secret,disable}` |
+| Events written in the same database transaction as the change | partial (accepted risk R20) | Events are enqueued immediately after the change, in the same request; a crash between the two can drop an event. Session revocations live in Redis and can never share a database transaction |
 | §12.5 tests (signature round trip, retries and dead-letter, racing workers, SSRF, stable `event_id`) | present | `tests/unit/contexts/events-domain.test.ts`, `tests/integration/phase8-events.test.ts` |
 
 ### 2.9 Phase 9: service-to-service gRPC (§13)
@@ -230,14 +230,33 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | No credential-verification RPCs | present | — |
 | §13.3 tests (scope enforcement per method, legacy regression, `GetUserByEmail` hides unverified users) | present | `tests/integration/phase9-grpc-v1.test.ts`, `tests/regression/legacy-grpc.test.ts` |
 
-### 2.10 Phases 10–11
-| Area | Status |
-|---|---|
-| Turnstile, sliding-window limiter, idempotency keys (HTTP), audit hash chain, kill switches, Admin API v1, OTel, load test, security headers (§14) | missing (helmet headers partially present; gRPC idempotency in Phase 9) |
-| Integration guide, ADRs, threat model, playbooks, operations, OpenAPI (§15) | partial (ADR 0005, gap report, `docs/webhooks.md`) |
+### 2.10 Phase 10: platform hardening (§14)
+| Requirement | Status | Where |
+|---|---|---|
+| Adaptive Turnstile (risk-triggered, `elevated_threat` challenges everything), siteverify breaker, never fails open (stricter limits instead) | present | `contexts/platform/application/bot-protection.service.ts`, `adapters/turnstile-verifier.ts` |
+| Sliding-window limiter (atomic Lua) with layered keys and bounded in-memory fallback; classes for token, introspection, Account API, Interaction API, recovery | present | `adapters/outbound/cache/redis-cache.ts` (`RedisRateLimiter`), `RATE_LIMIT_*` |
+| `Idempotency-Key` on HTTP mutations (same key + different body → 409) and gRPC mutations | present | `idempotency_keys`, `contexts/platform/application/idempotent.ts` |
+| Audit hash chain (`seq`, `prev_hash`, `entry_hash`, advisory-locked trigger), daily verification + Admin API trigger, critical alert on a break | present | migration `20260930060000_p10_audit_hash_chain`, `contexts/audit/application/audit-chain-verifier.ts` |
+| Kill switches (table + ~5 s Redis cache) for every §14.5 key incl. `client:<id>` and the legacy API; toggles audited; Interaction API reports availability | present | `contexts/platform/application/kill-switch.service.ts` |
+| Admin API v1 (§14.6 list; staff flag, admin-class AAL2 session, CSRF + Origin, step-up for destructive actions, IP allowlist, no impersonation) | present | `contexts/admin/adapters/http/admin-api.ts` |
+| OpenTelemetry traces (HTTP, gRPC, Redis, Prisma, outbox) with priority sampling and an attribute allowlist; security metrics and alerts | present | `infrastructure/observability/*`, `docs/alerts.md` |
+| Backend security headers (HSTS, nosniff, Referrer-Policy, `frame-ancestors 'none'` on HTML) | present | `phase10-headers.test.ts` |
+| Load test with Argon2 tuning recorded | present (targets partly unmet on dev hardware; see R21) | `load/*`, `docs/performance.md` |
+| CI: typecheck, lint, unit, integration, migration drift, log scan, gitleaks, semgrep, OSV, Trivy, SBOM | present | `.github/workflows/aethirax-ci.yml` (repository root) |
 
-### 2.11 Configuration (§20)
-All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RESOURCE`, `INTERNAL_API_PORT`, `INTERNAL_API_SECRET`, `WEB_APP_IDENTITY`, `SIGNING_KEY_ENCRYPTION_KEY`, `JWKS_CACHE_MAX_AGE`, `ACCESS_TOKEN_DEFAULT_TTL`, session class lifetimes, `RECOVERY_WAIT_DAYS`, `REPORT_CODE_HMAC_SECRET`, `TURNSTILE_SECRET_KEY`, `GEOIP_DB_PATH`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LEGACY_DIRECT_AUTH_API_ENABLED` and `WEBHOOK_ALLOW_PRIVATE_TARGETS`.
+### 2.11 Phase 11: documentation (§15)
+| Requirement | Status | Where |
+|---|---|---|
+| Integration guide (14 sections) | present | `docs/integration-guide.md` |
+| ADRs for D1, D5, D6, D11 and the OIDC library | present | `docs/adr/0001`–`0005` |
+| Threat model (STRIDE per trust boundary) | present | `docs/threat-model.md` |
+| Playbooks (signing key, Redis loss, DB leak, refresh theft, recovery abuse, social outage, Resend outage) | present | `docs/playbooks/*` |
+| Operations (routing, Redis HA, backups and drills, retention per table, key rotation, CI gates, PCI, DPPA 2019) | present | `docs/operations.md`; retention enforced by `infrastructure/jobs/retention.job.ts` (`phase11-retention.test.ts`) |
+| OpenAPI for every public HTTP API | present | `docs/openapi/{oidc,account-api,admin-api,legacy}.yaml`; `phase11-openapi.test.ts` fails on any undocumented or phantom route |
+| Server README, including Path B's deliberate security trade-off | present | `apps/server/README.md` |
+
+### 2.12 Configuration (§20)
+Every server key in §20 is in the Zod schema (`infrastructure/config/env.ts`), `.env.example` and `.env.test`. Invalid values stop the boot, and production refuses `WEBHOOK_ALLOW_PRIVATE_TARGETS`. The web keys (`SERVER_INTERNAL_URL`, `TURNSTILE_SITE_KEY`, `DEFAULT_LOCALE`) belong to `apps/web` (Phase 12).
 
 ---
 
@@ -264,6 +283,7 @@ All §20 keys are missing from the env schema: `PUBLIC_ORIGIN`, `ACCOUNT_API_RES
 | R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | **Fixed in Phase 6** (full notification set with report codes; phone change stays on the legacy API) |
 | R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
 | R20 | Low | Product events and back-channel rows are enqueued right after the state change rather than inside one database transaction (repositories are not unit-of-work aware) | §12.1 | A crash between the change and the enqueue can drop an event; revocations themselves are never lost. Follow-up: a transaction runner shared by repositories and the outbox |
+| R21 | Medium | `/oauth/token` p99 782 ms and legacy `ValidateSessionCookie` p99 182 ms on the developer workstation (targets 150 ms / 100 ms) | §14.8 | Documented in `docs/performance.md` with the cause (23 ms fsync per commit, Prisma query compiler) and next steps; re-measure on staging hardware before release (release gate) |
 | R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
 ---
@@ -282,7 +302,8 @@ The user confirmed that no production users exist. The migration history was the
 | 5 | `20260930020000_p5_passkeys`: `webauthn_credentials`; drop `user_mfa_factors.webauthn_credential` and the `webauthn` factor type (scaffold rows, which could never hold a usable credential, are deleted first) | none |
 | 6 | `20260930030000_p6_account_lifecycle`: `security_codes` (report / recovery-cancel), `security_reports` (FK-free), `account_recovery_requests`, `email_change_history`, `user_known_devices`; verification types for credential reset and Path B | none |
 | 8 | `webhook_subscriptions`, `webhook_deliveries` (the outbox was generalised in Phase 4) | none |
-| 10 | `idempotency_keys`, `kill_switches`, audit `seq`/`prev_hash`/`entry_hash` | none |
+| 10 | `20260930050000_p10_idempotency_keys`, `20260930060000_p10_audit_hash_chain` (backfills the chain for existing rows), `20260930070000_p10_kill_switches` | none |
+| 11 | none (retention job deletes expired rows only) | none |
 
 The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=true`) until consumers migrate using the integration guide (§15.1 item 12).
 
@@ -295,6 +316,8 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 |---|---|---|
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
+| 2026-10-01 | 11 | Documentation: integration guide, ADRs 0001–0004, threat model, seven playbooks, operations, OpenAPI for OIDC / Account / Admin / legacy APIs (with a route drift test), server README. Data retention job for outbox, deliveries, refresh tokens, revoked grants, known devices, delivery events, closed recovery requests and reviewed reports. `phone_changed` security notification when a verified phone number is replaced. No legacy contract changes (the phone notice is an additional e-mail) |
+| 2026-10-01 | 10 | Platform hardening: sliding-window limiter, `Idempotency-Key`, security headers, audit hash chain, kill switches, adaptive Turnstile, Admin API v1, OpenTelemetry tracing and security metrics, k6 load kit and performance record, CI workflow, automated log scan. ESLint layering rules are now actually enforced (the TypeScript import resolver was missing, so `import/no-restricted-paths` never matched); two violations it surfaced were fixed. Routine refresh rotations are no longer audited (the rotation table records them; reuse and grace replays still are). Legacy contract notes: rate-limit windows slide instead of resetting on fixed boundaries; mutations honour `Idempotency-Key`; the legacy direct-auth endpoints return `503 FEATURE_DISABLED` while the `legacy_direct_auth_api` kill switch is engaged |
 | 2026-09-30 | 9 | gRPC `aethirax.identity.v1` (UserDirectory, TokenService) on the existing server with the same gate, max deadlines, idempotency keys and structured errors; legacy AuthService deprecated in the proto and metered per caller. No legacy contract changes |
 | 2026-09-30 | 8 | Signed webhooks (subscriptions with rotating encrypted secrets, fan-out to clients with a grant for the user), delivery worker for webhooks and back-channel logout (leases, backoff, 24 h dead-letter, per-attempt records), SSRF-safe outbound client (send-time DNS vetting with pinned connections), `user.updated` / `session.revoked` / `grant.revoked` events, back-channel URI validation at client registration, `docs/webhooks.md`. No legacy contract changes |
 | 2026-09-30 | 7 | Account API (`/api/account/v1`): profile, sessions with apps and `is_current`, session / app revocation with back-channel cascade, security overview, activity feed; RFC 9470 challenge for stale `auth_time`; per-user and per-client limits; hosted deep-link `return_to` validation. No legacy contract changes |

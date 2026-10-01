@@ -1,0 +1,549 @@
+openapi: 3.1.0
+info:
+  title: Aethirax legacy direct-auth API (deprecated)
+  version: 0.9.0
+  description: |
+    The pre-OIDC HTTP API, kept working for existing integrations (decision
+    D12). **Every `/api/v1/*` operation is deprecated.** Do not build on it.
+    Migrate to the OpenID Connect flow and the Account API (integration guide
+    §12).
+
+    - Every `/api/v1/*` response carries `Deprecation: @<unix time>` and
+      `Link: <migration guide>; rel="deprecation"`. Usage is metered per endpoint.
+    - The direct sign-in endpoints (signup, login, MFA verify, social
+      authorize and callback) return **410 `FEATURE_DISABLED`** when
+      `LEGACY_DIRECT_AUTH_API_ENABLED=false`. They return **503** while the
+      `legacy_direct_auth_api` (or `social:<provider>`) kill switch is engaged.
+    - Session cookie: the legacy shared-domain cookie (`COOKIE_NAME`). Mutations
+      need the `X-CSRF-Token` header (from `GET /api/v1/auth/csrf`) and an
+      allowed `Origin`.
+    - Successful responses use `{"success": true, "data": …}`. Errors use
+      `{"success": false, "error": {"code", "message", "details"}}`.
+    - Accounts with only a passkey get `PASSKEY_SIGN_IN_REQUIRED` from login.
+
+    The `/health/*` and Resend webhook endpoints at the end of this file are
+    operational, not deprecated.
+servers:
+  - url: https://auth.example.com
+tags:
+  - name: auth
+  - name: profile
+  - name: mfa
+  - name: social
+  - name: rbac-admin
+  - name: operational
+paths:
+  /api/v1/auth/csrf:
+    get:
+      tags: [auth]
+      deprecated: true
+      summary: Issue a CSRF token (also set as a cookie)
+      responses: { '200': { $ref: '#/components/responses/Ok' } }
+  /api/v1/auth/signup:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Create an account
+      description: |
+        Returns 409 `EMAIL_ALREADY_IN_USE` for an existing address. This legacy
+        behaviour is kept for compatibility (gap report R5) and rate-limited per
+        IP, e-mail and IP+e-mail. The hosted signup is enumeration-safe.
+      parameters: [{ $ref: '#/components/parameters/Turnstile' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, first_name, last_name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 128 }
+                first_name: { type: string, maxLength: 100 }
+                last_name: { type: string, maxLength: 100 }
+                remember_me: { type: boolean, default: false }
+      responses:
+        '201': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Password sign-in (returns a `pre_auth_token` when a second factor is required)
+      parameters: [{ $ref: '#/components/parameters/Turnstile' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, maxLength: 128 }
+                remember_me: { type: boolean, default: false }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/auth/mfa/verify:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Complete sign-in with a TOTP or recovery code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pre_auth_token, code]
+              properties:
+                pre_auth_token: { type: string }
+                code: { type: string, minLength: 6, maxLength: 40 }
+                remember_me: { type: boolean, default: false }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: End the current session
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/logout-all:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: End every session of the user
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Extend the current session
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/step-up:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Re-authenticate for sensitive actions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, maxLength: 128 }
+                mfa_code: { type: string, minLength: 6, maxLength: 40 }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/verify-email/send:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Send an e-mail verification code
+      parameters: [{ $ref: '#/components/parameters/Turnstile' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/verify-email/confirm:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Confirm the e-mail verification code
+      requestBody: { $ref: '#/components/requestBodies/Otp' }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/verify-phone/send:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Send a phone verification code
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { phone_number: { type: string, pattern: '^[+\d\s\-()]{7,20}$' } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/verify-phone/confirm:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Confirm the phone verification code
+      requestBody: { $ref: '#/components/requestBodies/Otp' }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/password-reset/request:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Request a password reset code (always 200)
+      parameters: [{ $ref: '#/components/parameters/Turnstile' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string, format: email } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/password-reset/confirm:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Reset the password with the e-mailed code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, otp, new_password]
+              properties:
+                email: { type: string, format: email }
+                otp: { type: string, pattern: '^\d{6}$' }
+                new_password: { type: string, minLength: 8, maxLength: 128 }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/password-reset/change:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Change the password (signed in)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, maxLength: 128 }
+                new_password: { type: string, minLength: 8, maxLength: 128 }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/password/set:
+    post:
+      tags: [auth]
+      deprecated: true
+      summary: Set a first password on a social-only account (step-up required)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [new_password], properties: { new_password: { type: string } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/profile:
+    get:
+      tags: [profile]
+      deprecated: true
+      summary: Profile of the signed-in user
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+    patch:
+      tags: [profile]
+      deprecated: true
+      summary: Update profile fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                first_name: { type: string, maxLength: 100 }
+                last_name: { type: string, maxLength: 100 }
+                username: { type: string, pattern: '^[a-zA-Z0-9_]{3,30}$' }
+                avatar_url: { type: [string, 'null'], format: uri, maxLength: 500 }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/profile/phone:
+    patch:
+      tags: [profile]
+      deprecated: true
+      summary: Change the phone number (step-up required)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [phone_number], properties: { phone_number: { type: string, pattern: '^[+\d\s\-()]{7,20}$' } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/profile/email:
+    patch:
+      tags: [profile]
+      deprecated: true
+      summary: Start an e-mail change (a code is sent to the new address)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_email, password]
+              properties:
+                new_email: { type: string, format: email }
+                password: { type: string, maxLength: 128 }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/profile/email/confirm:
+    post:
+      tags: [profile]
+      deprecated: true
+      summary: Confirm the e-mail change (the old address receives a 7-day revert code)
+      requestBody: { $ref: '#/components/requestBodies/Otp' }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/sessions:
+    get:
+      tags: [profile]
+      deprecated: true
+      summary: List sessions (public handles, masked IP addresses)
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/sessions/{sessionId}:
+    delete:
+      tags: [profile]
+      deprecated: true
+      summary: Revoke a session by public handle
+      parameters: [{ name: sessionId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/mfa/totp/setup:
+    post:
+      tags: [mfa]
+      deprecated: true
+      summary: Start TOTP enrolment (step-up required)
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/mfa/totp/activate:
+    post:
+      tags: [mfa]
+      deprecated: true
+      summary: Activate TOTP and receive recovery codes (shown once)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, pattern: '^\d{6}$' } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/mfa/disable:
+    post:
+      tags: [mfa]
+      deprecated: true
+      summary: Disable MFA (step-up required; refused for short passwords as the last factor)
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/mfa/recovery-codes/regenerate:
+    post:
+      tags: [mfa]
+      deprecated: true
+      summary: Regenerate recovery codes (step-up required)
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/oauth/{provider}/authorize:
+    get:
+      tags: [social]
+      deprecated: true
+      summary: Start social sign-in (redirects to the provider)
+      parameters: [{ $ref: '#/components/parameters/Provider' }, { name: return_to, in: query, schema: { type: string } }]
+      responses: { '302': { description: Redirect to the provider }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/oauth/{provider}/callback:
+    get:
+      tags: [social]
+      deprecated: true
+      summary: Provider callback (also serves hosted-interaction social sign-in)
+      parameters:
+        - { $ref: '#/components/parameters/Provider' }
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses: { '302': { description: Redirect back to the application or hosted UI } }
+  /api/v1/auth/oauth/mfa/verify:
+    post:
+      tags: [social]
+      deprecated: true
+      summary: Complete a social sign-in that needs a second factor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, minLength: 6, maxLength: 64 }
+                remember_me: { type: boolean }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/oauth/{provider}/link:
+    post:
+      tags: [social]
+      deprecated: true
+      summary: Link a provider to the signed-in account (step-up required); returns `authUrl`
+      parameters: [{ $ref: '#/components/parameters/Provider' }]
+      requestBody: { $ref: '#/components/requestBodies/ReturnTo' }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/auth/oauth/{provider}/step-up:
+    post:
+      tags: [social]
+      deprecated: true
+      summary: Step up through the linked provider; returns `authUrl`
+      parameters: [{ $ref: '#/components/parameters/Provider' }]
+      requestBody: { $ref: '#/components/requestBodies/ReturnTo' }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/users:
+    get:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: List users (frozen legacy RBAC)
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: roleId, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: View a user
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/users/{id}/role:
+    post:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Assign a legacy role
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [role_id], properties: { role_id: { type: string, format: uuid } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/users/{id}/status:
+    post:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Activate or deactivate a user
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [is_active], properties: { is_active: { type: boolean } } } } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Query the audit log
+      parameters:
+        - { name: severity, in: query, schema: { type: string, enum: [info, warning, critical] } }
+        - { name: eventType, in: query, schema: { type: string } }
+        - { name: userId, in: query, schema: { type: string, format: uuid } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/roles:
+    get:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: List legacy roles
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+    post:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Create a legacy role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, pattern: '^[a-z0-9_-]{2,50}$' }
+                description: { type: string, maxLength: 200 }
+                permission_keys: { type: array, items: { type: string } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/roles/{id}:
+    patch:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Update a legacy role
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string, maxLength: 200 }
+                permission_keys: { type: array, items: { type: string } }
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+    delete:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: Delete a legacy role
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/admin/permissions:
+    get:
+      tags: [rbac-admin]
+      deprecated: true
+      summary: List the frozen legacy permission catalogue
+      responses: { '200': { $ref: '#/components/responses/Ok' }, default: { $ref: '#/components/responses/Error' } }
+  /api/v1/webhooks/resend:
+    post:
+      tags: [operational]
+      summary: Resend delivery webhook (Svix signature verified)
+      parameters:
+        - { name: svix-id, in: header, required: true, schema: { type: string } }
+        - { name: svix-timestamp, in: header, required: true, schema: { type: string } }
+        - { name: svix-signature, in: header, required: true, schema: { type: string } }
+      responses: { '200': { description: Accepted }, '400': { description: Invalid signature } }
+  /health/live:
+    get:
+      tags: [operational]
+      summary: Liveness
+      responses: { '200': { description: Alive } }
+  /health/ready:
+    get:
+      tags: [operational]
+      summary: Readiness (database and Redis)
+      responses: { '200': { description: Ready }, '503': { description: Not ready } }
+  /health/status:
+    get:
+      tags: [operational]
+      summary: Detailed status (requires `X-Service-Secret`)
+      parameters: [{ name: X-Service-Secret, in: header, required: true, schema: { type: string } }]
+      responses: { '200': { description: Status }, '401': { description: Missing or wrong secret } }
+components:
+  parameters:
+    Turnstile:
+      name: X-Turnstile-Token
+      in: header
+      description: Required when bot protection challenges the request (`CHALLENGE_REQUIRED`).
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema: { type: string, pattern: '^[A-Za-z0-9_\-:.]{8,128}$' }
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema: { type: string, enum: [google, github] }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  requestBodies:
+    Otp:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, required: [otp], properties: { otp: { type: string, pattern: '^\d{6}$' } } }
+    ReturnTo:
+      content:
+        application/json:
+          schema: { type: object, properties: { return_to: { type: string } } }
+  responses:
+    Ok:
+      description: Success envelope
+      headers:
+        Deprecation: { schema: { type: string } }
+        Link: { schema: { type: string } }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success: { const: true }
+              data: {}
+    Error:
+      description: Error envelope (codes listed in the integration guide §13)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success: { const: false }
+              error:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  details: {}

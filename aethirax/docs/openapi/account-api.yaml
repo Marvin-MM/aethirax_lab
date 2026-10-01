@@ -1,0 +1,304 @@
+openapi: 3.1.0
+info:
+  title: Aethirax Account API
+  version: 1.0.0
+  description: |
+    Read and revoke a signed-in user's account data from a product's server
+    (integration guide §7). Bearer access tokens only, no cookies.
+
+    - Request the access token with `resource=<ACCOUNT_API_RESOURCE>` and the
+      scopes below. The token's `aud` must be exactly the Account API resource.
+    - Sensitive changes (password, factors, e-mail, deletion) are not exposed
+      here. Send the user to the hosted pages (deep links) instead.
+    - Revocation endpoints require `auth_time` within the last 12 hours.
+      Otherwise they return an RFC 9470 `insufficient_user_authentication`
+      challenge with a `max_age` hint.
+    - Rate-limited per user and per client (`429` with `Retry-After`).
+    - Every response carries `Cache-Control: no-store`.
+servers:
+  - url: https://auth.example.com/api/account/v1
+security:
+  - bearer: []
+paths:
+  /me:
+    get:
+      summary: Profile of the signed-in user
+      security: [{ bearer: ['account:profile.read'] }]
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sessions:
+    get:
+      summary: Active SSO sessions, each with the apps signed in through it
+      security: [{ bearer: ['account:sessions.read'] }]
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /sessions/{handle}:
+    delete:
+      summary: Revoke one session (and every grant created under it)
+      description: Unknown handles and handles that belong to another user both return 404.
+      security: [{ bearer: ['account:sessions.revoke'] }]
+      parameters:
+        - { name: handle, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/UnauthorizedOrStale' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /sessions/revoke-others:
+    post:
+      summary: Revoke every session except the one the token was issued under
+      security: [{ bearer: ['account:sessions.revoke'] }]
+      responses:
+        '200':
+          description: Number of sessions revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/UnauthorizedOrStale' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /apps:
+    get:
+      summary: Applications the user has an active grant with
+      security: [{ bearer: ['account:apps.read'] }]
+      responses:
+        '200':
+          description: Connected apps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apps]
+                properties:
+                  apps:
+                    type: array
+                    items: { $ref: '#/components/schemas/App' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /apps/{client_id}:
+    delete:
+      summary: Revoke every grant the user has with an application
+      description: |
+        Refused with 403 `forbidden` for the calling client itself (sign the
+        user out instead). Unknown clients and clients without a grant return 404.
+        Back-channel logout is sent to the revoked client.
+      security: [{ bearer: ['account:apps.revoke'] }]
+      parameters:
+        - { name: client_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/UnauthorizedOrStale' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /security:
+    get:
+      summary: Security overview (no secrets, no credential identifiers)
+      security: [{ bearer: ['account:security.read'] }]
+      responses:
+        '200':
+          description: Security overview
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Security' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /activity:
+    get:
+      summary: Recent security activity, newest first
+      security: [{ bearer: ['account:activity.read'] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, description: Opaque cursor from `next_cursor`., schema: { type: string } }
+      responses:
+        '200':
+          description: One page of activity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ActivityItem' }
+                  next_cursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/InsufficientScope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+components:
+  securitySchemes:
+    bearer:
+      type: oauth2
+      description: Aethirax `at+jwt` access token with `aud` = the Account API resource.
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.example.com/oauth/authorize
+          tokenUrl: https://auth.example.com/oauth/token
+          scopes:
+            account:profile.read: Read the profile
+            account:sessions.read: List sessions
+            account:sessions.revoke: Revoke sessions (recent authentication required)
+            account:apps.read: List connected apps
+            account:apps.revoke: Revoke apps (recent authentication required)
+            account:security.read: Read the security overview
+            account:activity.read: Read security activity
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [invalid_request, invalid_token, insufficient_scope, insufficient_user_authentication, forbidden, not_found, rate_limited, temporarily_unavailable, server_error]
+        error_description: { type: string }
+    ClientSummary:
+      type: object
+      required: [client_id, name, logo_url]
+      properties:
+        client_id: { type: string }
+        name: { type: string }
+        logo_url: { type: [string, 'null'], format: uri }
+    Me:
+      type: object
+      required: [sub, name, email, email_verified, avatar_url, created_at]
+      properties:
+        sub: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        email_verified: { type: boolean }
+        avatar_url: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+    Session:
+      type: object
+      required: [handle, is_current, device, location, ip_address, created_at, last_active_at, class, acr, apps]
+      properties:
+        handle: { type: string, description: Public session handle (equals the `sid` claim). Never usable for authentication. }
+        is_current: { type: boolean, description: True for the session the access token was issued under. }
+        device: { type: string, example: Firefox on Linux }
+        location: { type: [string, 'null'], example: 'Kampala, UG' }
+        ip_address: { type: [string, 'null'], description: Masked, e.g. `41.210.x.x`. }
+        created_at: { type: string, format: date-time }
+        last_active_at: { type: string, format: date-time }
+        class: { type: string, enum: [standard, remembered, admin] }
+        acr: { type: string, enum: ['urn:aethirax:acr:aal1', 'urn:aethirax:acr:aal2'] }
+        apps:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ClientSummary'
+              - type: object
+                properties:
+                  last_used_at: { type: string, format: date-time }
+    App:
+      allOf:
+        - $ref: '#/components/schemas/ClientSummary'
+        - type: object
+          required: [first_authorized_at, last_used_at, scopes]
+          properties:
+            first_authorized_at: { type: string, format: date-time }
+            last_used_at: { type: string, format: date-time }
+            scopes: { type: array, items: { type: string } }
+    Security:
+      type: object
+      required: [totp_enabled, passkeys, recovery_codes_remaining, recovery_email_set, password_set, password_changed_at]
+      properties:
+        totp_enabled: { type: boolean }
+        passkeys:
+          type: object
+          required: [count, names]
+          properties:
+            count: { type: integer }
+            names: { type: array, items: { type: string } }
+        recovery_codes_remaining: { type: integer }
+        recovery_email_set: { type: boolean }
+        password_set: { type: boolean }
+        password_changed_at: { type: [string, 'null'], format: date-time }
+    ActivityItem:
+      type: object
+      required: [id, type, occurred_at, ip_address, device, client_id]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, example: login_success }
+        occurred_at: { type: string, format: date-time }
+        ip_address: { type: [string, 'null'], description: Masked. }
+        device: { type: [string, 'null'] }
+        client_id: { type: [string, 'null'] }
+  responses:
+    Unauthorized:
+      description: Missing, invalid, revoked or wrong-audience token. `WWW-Authenticate` carries the RFC 6750 challenge.
+      headers:
+        WWW-Authenticate: { schema: { type: string } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    UnauthorizedOrStale:
+      description: |
+        As `Unauthorized`, or `insufficient_user_authentication` (RFC 9470) when
+        `auth_time` is older than 12 hours:
+        `WWW-Authenticate: Bearer realm="aethirax", error="insufficient_user_authentication", error_description="…", max_age="43200"`.
+        Re-authenticate the user with `max_age` and retry with the new token.
+      headers:
+        WWW-Authenticate: { schema: { type: string } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    InsufficientScope:
+      description: The token lacks the endpoint's scope (`WWW-Authenticate` names it).
+      headers:
+        WWW-Authenticate: { schema: { type: string } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: '`insufficient_scope`, or `forbidden` when a client tries to revoke itself.'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Not found or not owned by the user (indistinguishable).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Too many requests.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: The `account_api` or `client:<id>` kill switch is engaged.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

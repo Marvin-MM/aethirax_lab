@@ -13,6 +13,7 @@ export const SECURITY_NOTIFICATION_TYPES = [
   'recovery_email_change_requested',
   'recovery_email_changed',
   'recovery_email_removed',
+  'phone_changed',
   'totp_added',
   'totp_removed',
   'passkey_added',
@@ -66,6 +67,12 @@ export interface SecurityNotification {
   eventId: string;
   details?: SecurityNotificationDetails;
   codes?: SecurityNotificationCodes;
+}
+
+/** "+256700123456" → "*********3456". */
+export function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return digits.length <= 4 ? '****' : `${'*'.repeat(digits.length - 4)}${digits.slice(-4)}`;
 }
 
 /** "ada@example.com" → "a**@example.com". */

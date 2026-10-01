@@ -18,6 +18,7 @@ import { createContainer } from './infrastructure/container.js';
 import { createHttpServer, createInternalServer } from './server.js';
 import { OtpCleanupJob } from './infrastructure/jobs/otp-cleanup.job.js';
 import { AuditIpMaskJob } from './infrastructure/jobs/audit-ip-mask.job.js';
+import { RetentionJob } from './infrastructure/jobs/retention.job.js';
 import { EmailOutboxWorker } from './infrastructure/jobs/email-outbox.worker.js';
 import { PrismaEmailOutboxRepository } from './adapters/outbound/persistence/prisma-email-outbox.repository.js';
 import { ResendApiClient } from './adapters/outbound/notification/resend-api.client.js';
@@ -129,6 +130,10 @@ async function bootstrap() {
   auditIpMaskJob.start();
   logger.info('[Bootstrap] Audit IP retention job started');
 
+  const retentionJob = new RetentionJob(prisma);
+  retentionJob.start();
+  logger.info('[Bootstrap] Data retention job started');
+
   const emailOutboxWorker = new EmailOutboxWorker(
     new PrismaEmailOutboxRepository(prisma),
     new ResendApiClient({
@@ -210,6 +215,7 @@ async function bootstrap() {
       logger.info('[Shutdown] OTP cleanup job stopped');
       auditIpMaskJob.stop();
       logger.info('[Shutdown] Audit IP retention job stopped');
+      retentionJob.stop();
       emailOutboxWorker.stop();
       logger.info('[Shutdown] Email outbox worker stopped');
 

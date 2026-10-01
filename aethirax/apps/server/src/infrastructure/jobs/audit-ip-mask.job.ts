@@ -3,8 +3,8 @@
  *
  * audit_logs.ip_address is part of the immutable security audit trail (the
  * IP an event happened from is itself security-relevant history) and the
- * DB-level trigger added in migration 20260619100000_p3_audit_integrity
- * rejects UPDATE/DELETE on that table outright — so it is never retroactively
+ * DB-level triggers in the baseline migration
+ * reject UPDATE/DELETE/TRUNCATE on that table outright — so it is never retroactively
  * masked. Privacy-safe retention instead applies to audit_subject_map's
  * ip_last_seen column, which exists purely for live display/lookup and is
  * the one part of the audit model that is allowed to mutate.

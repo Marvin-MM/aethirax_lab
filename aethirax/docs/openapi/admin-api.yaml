@@ -1,0 +1,569 @@
+openapi: 3.1.0
+info:
+  title: Aethirax Admin API
+  version: 1.0.0
+  description: |
+    Staff administration (`/api/admin/v1`). API only; the admin UI is deferred.
+
+    **Access**
+    - Staff administrators only (`users.is_staff_admin`), in an `admin`-class
+      session at AAL2 (15 min idle, 4 h absolute). The session comes from an
+      `admin_sign_in` interaction and is carried by the `__Host-aethirax_admin`
+      cookie (SameSite=Strict).
+    - Optional IP allowlist (`ADMIN_IP_ALLOWLIST`).
+    - **Every mutation** requires `Origin` = the Aethirax origin and an
+      `X-CSRF-Token` header from `GET /session`. `Idempotency-Key` is honoured.
+    - **Destructive** mutations (marked below) require a step-up within the last
+      `STEP_UP_FRESHNESS_MINUTES`. Otherwise they return 403 `STEP_UP_REQUIRED`.
+    - Every request is audited (`admin_action`, actor type `admin`); refusals are
+      audited as `admin_access_denied`.
+    - There is no impersonation.
+
+    Successful responses are plain JSON objects. Errors use the envelope
+    `{"success": false, "error": {"code", "message", "details"}}`.
+servers:
+  - url: https://auth.example.com/api/admin/v1
+security:
+  - adminSession: []
+paths:
+  /session:
+    get:
+      summary: Current admin session and its CSRF token
+      responses:
+        '200':
+          description: Session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object, properties: { id: { type: string }, email: { type: string } } }
+                  csrf_token: { type: string }
+                  acr: { type: string }
+                  step_up: { type: object, properties: { fresh: { type: boolean } } }
+                  expires_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /step-up:
+    post:
+      summary: Step up with password plus TOTP or recovery code
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+                code: { type: string, description: TOTP or recovery code. }
+      responses:
+        '200': { $ref: '#/components/responses/StepUp' }
+        default: { $ref: '#/components/responses/Error' }
+  /step-up/passkey/options:
+    post:
+      summary: WebAuthn options for a passkey step-up (UV required)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200':
+          description: PublicKeyCredentialRequestOptionsJSON under `options`
+          content: { application/json: { schema: { type: object, properties: { options: { type: object } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /step-up/passkey:
+    post:
+      summary: Complete a passkey step-up
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [response], properties: { response: { type: object, description: AuthenticationResponseJSON } } }
+      responses:
+        '200': { $ref: '#/components/responses/StepUp' }
+        default: { $ref: '#/components/responses/Error' }
+  /sign-out:
+    post:
+      summary: End the admin session
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Signed out, content: { application/json: { schema: { type: object, properties: { signed_out: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /clients:
+    get:
+      summary: List OAuth clients
+      responses:
+        '200':
+          description: Clients
+          content: { application/json: { schema: { type: object, properties: { clients: { type: array, items: { $ref: '#/components/schemas/Client' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: Register a client (the secret is returned once)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ClientInput'
+                - type: object
+                  required: [name, type, redirect_uris]
+                  properties:
+                    type: { type: string, enum: [confidential_web, native] }
+      responses:
+        '200':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  client: { $ref: '#/components/schemas/Client' }
+                  client_secret: { type: [string, 'null'], description: Confidential clients only. Shown once. }
+        default: { $ref: '#/components/responses/Error' }
+  /clients/{client_id}:
+    parameters: [{ $ref: '#/components/parameters/ClientId' }]
+    get:
+      summary: View a client
+      responses:
+        '200': { description: Client, content: { application/json: { schema: { $ref: '#/components/schemas/Client' } } } }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Update a client
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ClientInput' } } }
+      responses:
+        '200': { description: Updated client, content: { application/json: { schema: { $ref: '#/components/schemas/Client' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /clients/{client_id}/disable:
+    parameters: [{ $ref: '#/components/parameters/ClientId' }]
+    post:
+      summary: Disable a client (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Client, content: { application/json: { schema: { $ref: '#/components/schemas/Client' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /clients/{client_id}/enable:
+    parameters: [{ $ref: '#/components/parameters/ClientId' }]
+    post:
+      summary: Re-enable a client
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Client, content: { application/json: { schema: { $ref: '#/components/schemas/Client' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /clients/{client_id}/secrets/rotate:
+    parameters: [{ $ref: '#/components/parameters/ClientId' }]
+    post:
+      summary: Issue a new client secret (destructive; at most two active secrets overlap)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200':
+          description: New secret (shown once)
+          content: { application/json: { schema: { type: object, properties: { client_id: { type: string }, client_secret: { type: string } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /clients/{client_id}/webhooks:
+    parameters: [{ $ref: '#/components/parameters/ClientId' }]
+    get:
+      summary: List a client's webhook subscriptions
+      responses:
+        '200':
+          description: Subscriptions
+          content: { application/json: { schema: { type: object, properties: { webhooks: { type: array, items: { $ref: '#/components/schemas/Webhook' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      summary: Create a webhook subscription (HTTPS, SSRF-checked; signing secret shown once)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, event_types]
+              properties:
+                url: { type: string, format: uri }
+                event_types:
+                  type: array
+                  minItems: 1
+                  items: { type: string, enum: [user.updated, user.email_changed, user.deletion_scheduled, user.deleted, user.security_lockdown, session.revoked, grant.revoked] }
+      responses:
+        '200':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhook: { $ref: '#/components/schemas/Webhook' }
+                  signing_secret: { $ref: '#/components/schemas/SigningSecret' }
+        default: { $ref: '#/components/responses/Error' }
+  /webhooks/{id}/rotate-secret:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Rotate a webhook signing secret (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: New secret, content: { application/json: { schema: { type: object, properties: { signing_secret: { $ref: '#/components/schemas/SigningSecret' } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /webhooks/{id}/disable:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Disable a webhook subscription (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Disabled, content: { application/json: { schema: { type: object, properties: { disabled: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /signing-keys:
+    get:
+      summary: List signing keys
+      responses:
+        '200':
+          description: Keys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kid: { type: string }
+                        alg: { const: ES256 }
+                        status: { type: string, enum: [next, active, retiring, retired] }
+                        created_at: { type: string, format: date-time }
+                        activated_at: { type: [string, 'null'], format: date-time }
+                        retire_after: { type: [string, 'null'], format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+  /signing-keys/stage:
+    post:
+      summary: Generate and publish a `next` key
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Staged, content: { application/json: { schema: { type: object, properties: { kid: { type: string } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /signing-keys/promote:
+    post:
+      summary: Promote `next` to `active`; the old key becomes `retiring` (destructive)
+      description: Wait at least `JWKS_CACHE_MAX_AGE` after staging.
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Promoted, content: { application/json: { schema: { type: object, properties: { kid: { type: string } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /signing-keys/emergency-rotate:
+    post:
+      summary: Key compromise. Retire every published key, activate a new one and revoke every grant (destructive).
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200':
+          description: Rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  new_kid: { type: string }
+                  retired: { type: array, items: { type: string } }
+                  revoked_grants: { type: integer }
+        default: { $ref: '#/components/responses/Error' }
+  /kill-switches:
+    get:
+      summary: List kill switches
+      responses:
+        '200':
+          description: Switches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kill_switches:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        engaged: { type: boolean }
+                        reason: { type: [string, 'null'] }
+                        updated_by: { type: [string, 'null'] }
+                        updated_at: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+  /kill-switches/{key}:
+    put:
+      summary: Engage or release a kill switch (destructive)
+      description: |
+        Keys: `signup`, `password_login`, `passkey_registration`, `otp_email`,
+        `account_api`, `legacy_direct_auth_api`, `elevated_threat`,
+        `social:<provider>` (e.g. `social:google`), `client:<client_id>`
+        (URL-encode the colon). Unknown keys return 400.
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+        - { $ref: '#/components/parameters/Csrf' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [engaged, reason]
+              properties:
+                engaged: { type: boolean }
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { type: object, properties: { key: { type: string }, engaged: { type: boolean } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /users:
+    get:
+      summary: Look up a user by e-mail (read-only support view)
+      parameters:
+        - { name: email, in: query, required: true, schema: { type: string, format: email } }
+      responses:
+        '200': { description: User, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /users/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      summary: View a user (read-only; no credential material)
+      responses:
+        '200': { description: User, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /users/{id}/sessions:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      summary: A user's sessions (IP addresses masked)
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        handle: { type: string }
+                        class: { type: string }
+                        device: { type: string }
+                        ip_address: { type: [string, 'null'] }
+                        created_at: { type: string, format: date-time }
+                        last_active_at: { type: string, format: date-time }
+                        acr: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /users/{id}/sessions/revoke-all:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Revoke every session and grant of a user (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200':
+          description: Revoked
+          content: { application/json: { schema: { type: object, properties: { revoked_sessions: { type: integer }, revoked_grants: { type: integer } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /security-reports:
+    get:
+      summary: List "this wasn't me" reports
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, reviewed, all], default: open } }
+      responses:
+        '200': { description: Reports (up to 200), content: { application/json: { schema: { type: object, properties: { reports: { type: array, items: { type: object } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /security-reports/{id}/review:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Mark an open report as reviewed
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [notes], properties: { notes: { type: string, minLength: 3, maxLength: 4000 } } } } }
+      responses:
+        '200': { description: Reviewed, content: { application/json: { schema: { type: object, properties: { reviewed: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /recovery-requests:
+    get:
+      summary: List Path B recovery requests
+      parameters:
+        - { name: channel, in: query, schema: { type: string, enum: [recovery_email, support] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending_wait, ready, completed, cancelled, expired] } }
+      responses:
+        '200': { description: Requests (up to 200), content: { application/json: { schema: { type: object, properties: { requests: { type: array, items: { type: object } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /recovery-requests/{id}/approve:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Approve a support-channel request after documented identity verification (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [verification_note], properties: { verification_note: { type: string, minLength: 20, maxLength: 4000, description: How identity was verified. } } } } }
+      responses:
+        '200': { description: Approved, content: { application/json: { schema: { type: object, properties: { approved: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /recovery-requests/{id}/reject:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Reject a support-channel request; the user is notified (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 10, maxLength: 4000 } } } } }
+      responses:
+        '200': { description: Rejected, content: { application/json: { schema: { type: object, properties: { rejected: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /audit/verify-chain:
+    post:
+      summary: Verify the audit hash chain now (a break raises a critical alert)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties: { ok: { const: true }, checked: { type: integer }, lastSeq: { type: [string, 'null'] } }
+                  - type: object
+                    properties: { ok: { const: false }, checked: { type: integer }, brokenAtSeq: { type: string }, reason: { type: string, enum: [row_modified, link_broken] } }
+        default: { $ref: '#/components/responses/Error' }
+  /outbox/dead-letters:
+    get:
+      summary: Dead-lettered webhook and back-channel deliveries
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [webhook, backchannel_logout, email] } }
+      responses:
+        '200': { description: Dead letters (up to 200), content: { application/json: { schema: { type: object, properties: { dead_letters: { type: array, items: { type: object } } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /outbox/dead-letters/{id}/requeue:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      summary: Requeue a dead letter for another delivery window (destructive)
+      parameters: [{ $ref: '#/components/parameters/Csrf' }]
+      responses:
+        '200': { description: Requeued, content: { application/json: { schema: { type: object, properties: { requeued: { const: true } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: __Host-aethirax_admin
+  parameters:
+    Csrf:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: From `GET /session`. `Origin` must also be the Aethirax origin.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema: { type: string, pattern: '^[A-Za-z0-9_\-:.]{8,128}$' }
+    ClientId:
+      name: client_id
+      in: path
+      required: true
+      schema: { type: string }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      properties:
+        success: { const: false }
+        error:
+          type: object
+          properties:
+            code: { type: string, examples: [UNAUTHORIZED, FORBIDDEN, CSRF_TOKEN_INVALID, ORIGIN_NOT_ALLOWED, STEP_UP_REQUIRED, VALIDATION_ERROR, NOT_FOUND, IDEMPOTENCY_KEY_REUSED] }
+            message: { type: string }
+            details: {}
+    Branding:
+      type: object
+      properties:
+        display_name: { type: string, maxLength: 80 }
+        logo_url: { type: [string, 'null'], format: uri }
+        primary_color: { type: [string, 'null'] }
+        accent_color: { type: [string, 'null'] }
+    ClientInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 200 }
+        branding: { $ref: '#/components/schemas/Branding' }
+        redirect_uris: { type: array, maxItems: 20, items: { type: string } }
+        post_logout_redirect_uris: { type: array, maxItems: 20, items: { type: string } }
+        return_urls: { type: array, maxItems: 20, items: { type: string } }
+        allowed_scopes: { type: array, maxItems: 30, items: { type: string } }
+        allowed_resources: { type: array, maxItems: 10, items: { type: string, format: uri } }
+        access_token_ttl_seconds: { type: integer, minimum: 300, maximum: 3600 }
+        backchannel_logout_uri: { type: [string, 'null'], format: uri }
+        default_acr: { type: [string, 'null'] }
+    Client:
+      type: object
+      properties:
+        client_id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [confidential_web, native] }
+        status: { type: string, enum: [active, disabled] }
+        token_endpoint_auth_method: { type: string, enum: [client_secret_basic, none] }
+        redirect_uris: { type: array, items: { type: string } }
+        post_logout_redirect_uris: { type: array, items: { type: string } }
+        return_urls: { type: array, items: { type: string } }
+        allowed_scopes: { type: array, items: { type: string } }
+        allowed_resources: { type: array, items: { type: string } }
+        access_token_ttl_seconds: { type: integer }
+        refresh_idle_ttl_seconds: { type: integer }
+        refresh_absolute_ttl_seconds: { type: integer }
+        backchannel_logout_uri: { type: [string, 'null'] }
+        default_acr: { type: [string, 'null'] }
+        branding: { oneOf: [{ $ref: '#/components/schemas/Branding' }, { type: 'null' }] }
+    Webhook:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string, format: uri }
+        event_types: { type: array, items: { type: string } }
+        status: { type: string, enum: [active, disabled] }
+        created_at: { type: string, format: date-time }
+    SigningSecret:
+      type: object
+      description: Shown once.
+      properties:
+        kid: { type: string }
+        secret: { type: string }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        email_verified: { type: boolean }
+        name: { type: string }
+        status: { type: string, enum: [active, deletion_scheduled] }
+        is_active: { type: boolean }
+        credential_reset_required: { type: boolean }
+        deletion_scheduled_at: { type: [string, 'null'], format: date-time }
+        mfa_enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_login_at: { type: [string, 'null'], format: date-time }
+  responses:
+    StepUp:
+      description: Step-up recorded
+      content: { application/json: { schema: { type: object, properties: { step_up: { type: object, properties: { fresh: { const: true } } } } } } }
+    Error:
+      description: |
+        401 `UNAUTHORIZED` (no admin session); 403 `FORBIDDEN` (not staff, not
+        AAL2, IP not allowed), `CSRF_TOKEN_INVALID`, `ORIGIN_NOT_ALLOWED`,
+        `STEP_UP_REQUIRED`; 400 `VALIDATION_ERROR`; 404 `NOT_FOUND`;
+        409 `IDEMPOTENCY_KEY_REUSED`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }

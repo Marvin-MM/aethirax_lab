@@ -19,6 +19,7 @@ const COPY: Record<SecurityNotificationType, Copy> = {
   recovery_email_change_requested: { subject: 'Recovery e-mail change requested', lines: (d) => [`A request was made to set your recovery e-mail address${d.maskedAddress ? ` to ${d.maskedAddress}` : ''}. It only takes effect once that address is verified.`] },
   recovery_email_changed: { subject: 'Your recovery e-mail was changed', lines: (d) => [`Your recovery e-mail address is now ${d.maskedAddress ?? 'set'}.`] },
   recovery_email_removed: { subject: 'Your recovery e-mail was removed', lines: () => ['The recovery e-mail address was removed from your account.'] },
+  phone_changed: { subject: 'Your phone number was changed', lines: (d) => [`The verified phone number on your account was changed${d.maskedAddress ? ` to ${d.maskedAddress}` : ''}.`] },
   totp_added: { subject: 'Authenticator app added', lines: () => ['An authenticator app was added as a second factor on your account.'] },
   totp_removed: { subject: 'Authenticator app removed', lines: () => ['An authenticator app was removed from your account.'] },
   passkey_added: { subject: 'Passkey added', lines: (d) => [`A passkey${d.device ? ` (${d.device})` : ''} was added to your account.`] },

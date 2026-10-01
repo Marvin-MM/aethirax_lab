@@ -462,7 +462,7 @@ export async function createContainer(env: Env, redis: Redis, overrides: Contain
   );
 
   const confirmPhoneVerificationUseCase = new ConfirmPhoneVerificationUseCase(
-    verificationRepo, auditRepo, otpHasher, cacheStore,
+    verificationRepo, auditRepo, otpHasher, cacheStore, securityNotifier,
   );
 
   const getProfileUseCase = new GetProfileUseCase(userRepo, oauthAccountRepo, rbacService);

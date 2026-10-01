@@ -116,6 +116,11 @@ export interface CreatePhoneVerificationInput {
   ipAddress: string;
 }
 
+/** On success: the account e-mail, the new number and the one it replaced (null when none was verified before). */
+export type PhoneVerificationResult =
+  | { success: true; email: string; phoneNumber: string; previousPhone: string | null }
+  | { success: false; reason?: string };
+
 export interface IVerificationRepository {
   // Email verifications
   createEmailVerification(input: CreateEmailVerificationInput): Promise<EmailVerification>;
@@ -148,7 +153,7 @@ export interface IVerificationRepository {
     userId: string;
     verifyFn: (otpHash: string, otpSecretKid: string) => Promise<boolean>;
     onSuccess: (tx: unknown) => Promise<void>;
-  }): Promise<{ success: boolean; reason?: string }>;
+  }): Promise<PhoneVerificationResult>;
 
   // Cleanup
   deleteExpiredAndUsedBefore(cutoff: Date): Promise<number>;

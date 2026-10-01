@@ -15,6 +15,8 @@ import type {
 import { PhoneNumber } from '../../domain/value-objects/phone-number.js';
 import { generateOtp, getOtpExpiresAt } from '../../shared/crypto/otp-generator.js';
 import { AuditEventType } from '../../shared/types/index.js';
+import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
+import { maskPhone } from '../../contexts/notification/domain/security-notification.js';
 import { RateLimitError, OtpError, NotFoundError, ConflictError } from '../../shared/errors/index.js';
 import { OTP_EXPIRY_MINUTES, OTP_MAX_ATTEMPTS, OTP_ATTEMPT_KEY_PREFIX } from '../../shared/constants.js';
 
@@ -112,6 +114,7 @@ export class ConfirmPhoneVerificationUseCase {
     private readonly auditRepo: IAuditLogRepository,
     private readonly otpHasher: IOtpHasher,
     private readonly cacheStore: ICacheStore,
+    private readonly notifier?: ISecurityNotifier,
   ) {}
 
   async execute(params: {
@@ -150,12 +153,27 @@ export class ConfirmPhoneVerificationUseCase {
       );
     }
 
+    const eventId = crypto.randomUUID();
     void this.auditRepo.create({
-      id: crypto.randomUUID(),
+      id: eventId,
       userId: params.userId,
       eventType: AuditEventType.PHONE_VERIFIED,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
+      ...(result.previousPhone && { metadata: { changed: true } }),
     });
+
+    // Replacing a verified number is a security-relevant change: tell the
+    // account owner by e-mail (a first verification is not).
+    if (result.previousPhone && result.email) {
+      await this.notifier?.notify({
+        type: 'phone_changed',
+        userId: params.userId,
+        recipients: [result.email],
+        occurredAt: new Date(),
+        eventId,
+        details: { ipAddress: params.ipAddress, maskedAddress: maskPhone(result.phoneNumber) },
+      });
+    }
   }
 }
