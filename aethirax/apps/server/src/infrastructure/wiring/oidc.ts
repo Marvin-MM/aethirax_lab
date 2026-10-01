@@ -14,6 +14,7 @@ import type { InteractionService } from '../../contexts/oidc/application/interac
 import type { SignInFlow } from '../../contexts/oidc/application/sign-in-flow.js';
 import type { ISecurityNotifier } from '../../contexts/notification/ports/security-notifier.port.js';
 import type { IClientRepository, IGrantRepository } from '../../contexts/oidc/ports/oidc.ports.js';
+import { CachingClientRepository } from '../../contexts/oidc/adapters/persistence/caching-client.repository.js';
 import {
   PrismaClientRepository,
   PrismaGrantRepository,
@@ -87,7 +88,8 @@ export function wireOidc(params: {
   const issuer = env.PUBLIC_ORIGIN;
   const accountApiResource = env.ACCOUNT_API_RESOURCE ?? null;
 
-  const clients = new PrismaClientRepository(prisma);
+  // Every token request authenticates its client: registrations are cached briefly (§14.8).
+  const clients = new CachingClientRepository(new PrismaClientRepository(prisma));
   const grants = new PrismaGrantRepository(prisma);
   const refreshTokens = new PrismaRefreshTokenRepository(prisma);
   const codes = withBreaker(new RedisAuthorizationCodeStore(redis), redisExec);

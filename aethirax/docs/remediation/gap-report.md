@@ -241,7 +241,7 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Admin API v1 (§14.6 list; staff flag, admin-class AAL2 session, CSRF + Origin, step-up for destructive actions, IP allowlist, no impersonation) | present | `contexts/admin/adapters/http/admin-api.ts` |
 | OpenTelemetry traces (HTTP, gRPC, Redis, Prisma, outbox) with priority sampling and an attribute allowlist; security metrics and alerts | present | `infrastructure/observability/*`, `docs/alerts.md` |
 | Backend security headers (HSTS, nosniff, Referrer-Policy, `frame-ancestors 'none'` on HTML) | present | `phase10-headers.test.ts` |
-| Load test with Argon2 tuning recorded | present (targets partly unmet on dev hardware; see R21) | `load/*`, `docs/performance.md` |
+| Load test with Argon2 tuning recorded; §14.8 targets | present | `load/*`, `docs/performance.md`: sign-in p99 345 ms, `/oauth/token` p99 121 ms at 388/s, gRPC p99 15 / 29 ms; OTP hand-off measured on staging (no Resend sandbox locally) |
 | CI: typecheck, lint, unit, integration, migration drift, log scan, gitleaks, semgrep, OSV, Trivy, SBOM | present | `.github/workflows/aethirax-ci.yml` (repository root) |
 
 ### 2.11 Phase 11: documentation (§15)
@@ -283,7 +283,7 @@ Every server key in §20 is in the Zod schema (`infrastructure/config/env.ts`), 
 | R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | **Fixed in Phase 6** (full notification set with report codes; phone change stays on the legacy API) |
 | R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
 | R20 | Low | Product events and back-channel rows are enqueued right after the state change rather than inside one database transaction (repositories are not unit-of-work aware) | §12.1 | **Fixed after the backend gate**: ambient unit of work; the change, its outbox rows and notices commit together, audit after commit |
-| R21 | Medium | `/oauth/token` p99 782 ms and legacy `ValidateSessionCookie` p99 182 ms on the developer workstation (targets 150 ms / 100 ms) | §14.8 | Documented in `docs/performance.md` with the cause (23 ms fsync per commit, Prisma query compiler) and next steps; re-measure on staging hardware before release (release gate) |
+| R21 | Medium | `/oauth/token` p99 782 ms and legacy `ValidateSessionCookie` p99 182 ms on the developer workstation (targets 150 ms / 100 ms) | §14.8 | **Fixed after the backend gate**: single-statement rotation and a client-registration cache (`/oauth/token` p99 121 ms at 388/s); gRPC re-measured on an idle machine (29 ms). The staging re-run stays a release gate |
 | R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
 ---

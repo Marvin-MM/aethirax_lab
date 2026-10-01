@@ -61,33 +61,35 @@ The load kit lives in `apps/server/load/`.
 |---|---|---|---|---|
 | Initial (`DB_POOL_MAX=3`) | 50 | 33 /s | 1.52 s | 2.39 s |
 | `DB_POOL_MAX=20` | 50 | 33 /s | 1.39 s | 2.84 s |
-| Routine rotations no longer audited | 20 | 57 /s | 342 ms | **782 ms** |
+| Routine rotations no longer audited | 20 | 57 /s | 342 ms | 782 ms |
+| Re-measured on an idle machine (2026-10-01, late) | 20 | 187 /s | 101 ms | 224 ms |
+| **Single-statement rotation + client cache** | 20 | **388 /s** | 46 ms | **121 ms (target met)** |
+| Same, saturation check | 50 | 467 /s | 97 ms | 223 ms (queueing) |
 
-**Target not met on this workstation.** Profiling one rotation on an idle server:
-- Each PostgreSQL commit costs about 23 ms here.
-- Prisma 7's query compiler adds 5–20 ms of CPU per query.
-- The path makes client authentication (2 reads), a refresh lookup, a user lookup, and the row-locked rotation transaction.
+**What changed**
 
-**Change made:** routine rotations are no longer audited.
-- Every audit insert is serialised by the hash-chain lock (§14.4) until commit, so one audit row per rotation put the hottest endpoint behind a global, fsync-bound lock.
-- `oauth_refresh_tokens` already records every rotation: issued, used and parent.
-- Reuse and grace replays are still audited at `critical` and `info`.
+- **Rotation in one statement.** A refresh used to open an interactive transaction: `BEGIN`, row lock, grant read, insert, two updates, `COMMIT`. That is seven round trips, with each statement compiled by Prisma. It is now one data-modifying CTE (`PrismaRefreshTokenRepository.rotate`) that does all of it in one round trip and one commit. The CTE locks the token, checks the grant, the client binding and the user's state, inserts the successor, marks the token used and touches the grant.
+  - Concurrent presentations queue on the row lock and re-read the token as updated, so exactly one rotates.
+  - The grace-window and reuse tests still pass unchanged.
+- **Client registrations cached.** Every token request authenticates its client, which used to cost a client query (with its URI lists) and a secrets query. `CachingClientRepository` keeps registrations in memory for 10 s, with at most 1,000 entries.
+  - Writes in the same process invalidate the entry at once.
+  - On other replicas a change takes effect within 10 s. The `client:<id>` kill switch is the immediate stop.
+  - Secret expiry is re-checked on every read.
+- **Scope narrowing checked up front.** A narrowed `scope` or `resource` is validated before rotation, and only when the client asks for one.
 
-**Production expectations:**
-- With database commits around 1–2 ms on server-class storage and a dedicated CPU per Bun process, each rotation's I/O shrinks by an order of magnitude.
-- Confirm on staging. If the target is still missed, the next steps are:
-  1. Cache the client and its secret hashes in Redis for a few seconds.
-  2. Read the user inside the rotation transaction.
-  3. Batch the grant `last_used_at` update.
+**Capacity.** One process sustains about 390 rotations per second within the p99 target on this workstation. Beyond about 460 per second it saturates, and the extra latency is queueing. Size deployments at about (peak refreshes per second ÷ 390) processes, with headroom.
 
 ### gRPC
 
 | Method | Concurrency | Throughput (all methods) | p99 |
 |---|---|---|---|
-| `aethirax.identity.v1.UserDirectory/GetUser` | 10 | 400 calls/s | **75 ms**, target met |
-| `auth.AuthService/ValidateSessionCookie` (legacy) | 10 | 400 calls/s | 182 ms, target missed |
+| `aethirax.identity.v1.UserDirectory/GetUser` | 10 | 400 calls/s | 75 ms |
+| `auth.AuthService/ValidateSessionCookie` (legacy) | 10 | 400 calls/s | 182 ms |
+| **Re-measured on an idle machine:** `GetUser` | 10 | 1,464 calls/s | **15 ms** |
+| **Re-measured on an idle machine:** `ValidateSessionCookie` | 10 | 1,464 calls/s | **29 ms (target met)** |
+| Saturation check: `GetUser` / `ValidateSessionCookie` | 30 | 1,407 calls/s | 44 ms / 104 ms |
 
-`ValidateSessionCookie` also resolves the frozen legacy RBAC role and checks account state on every call (D12). At 30 concurrent callers one process reached about 580 calls/s, with p99 of 140 ms (GetUser) and 337 ms (validate).
+The first gRPC run shared the machine with other load (load average above 8). On an idle machine both methods meet the target with room to spare. At 30 concurrent callers one process is saturated at about 1,400 calls/s, and `ValidateSessionCookie` reaches the target line. That call also resolves the frozen legacy RBAC role and the account state on every call (D12), both cached in Redis.
 
 ### OTP hand-off
 

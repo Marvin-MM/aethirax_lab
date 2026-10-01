@@ -153,12 +153,15 @@ export class TokenService {
     if (!presented) throw new OAuthError('invalid_request', 'refresh_token is required.');
     const tokenHash = sha256(presented);
 
-    // Client binding is checked before anything is rotated.
-    const found = await this.deps.refreshTokens.findByHash(tokenHash);
-    if (!found || found.grant.clientInternalId !== client.id) throw invalidGrant();
-    const user = await this.activeUser(found.grant.userId);
+    // A narrowed scope or resource is validated before anything rotates (a
+    // refused request must not cost the client its token). The rotation
+    // itself checks the client binding and the user's state.
+    if (form.has('scope') || form.has('resource')) {
+      const found = await this.deps.refreshTokens.findByHash(tokenHash);
+      if (!found || found.grant.clientInternalId !== client.id) throw invalidGrant();
+      this.narrow(found.grant, form);
+    }
 
-    const { scopes, resource } = this.narrow(found.grant, form);
     const successor = randomToken();
     const rotation = await this.deps.refreshTokens.rotate({
       tokenHash,
@@ -166,6 +169,7 @@ export class TokenService {
       now,
       graceMs: this.deps.config.refreshGraceSeconds * 1000,
       idleTtlSeconds: client.refreshIdleTtlSeconds,
+      clientInternalId: client.id,
     });
 
     switch (rotation.kind) {
@@ -176,7 +180,7 @@ export class TokenService {
         const cached = await this.awaitGraceResponse(tokenHash);
         void this.deps.audit.create({
           id: crypto.randomUUID(),
-          userId: user.id,
+          userId: rotation.grant.userId,
           eventType: AuditEventType.REFRESH_TOKEN_GRACE_REPLAY,
           ipAddress: 'oidc',
           userAgent: 'oidc',
@@ -190,6 +194,7 @@ export class TokenService {
 
       case 'reuse': {
         await this.deps.revocation.revokeGrants([rotation.grant.id], 'refresh_token_reuse', now);
+        const user = await this.activeUser(rotation.grant.userId);
         const eventId = crypto.randomUUID();
         void this.deps.audit.create({
           id: eventId,
@@ -214,6 +219,8 @@ export class TokenService {
 
       case 'rotated': {
         const grant = rotation.grant;
+        const user = await this.activeUser(grant.userId);
+        const { scopes, resource } = this.narrow(grant, form);
         const ctx: TokenContext = { grantId: grant.id, sid: grant.ssoSessionHandle, acr: grant.acr, amr: grant.amr, authTime: grant.authTime, scopes };
         // No nonce on refresh (OIDC Core §12.2).
         const response = await this.mint(client, user, ctx, resource, now, {});

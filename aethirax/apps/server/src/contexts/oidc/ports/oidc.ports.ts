@@ -109,9 +109,10 @@ export interface IRefreshTokenRepository {
   issue(input: { grantId: string; tokenHash: string; idleExpiresAt: Date; absoluteExpiresAt: Date }): Promise<RefreshTokenRecord>;
   /**
    * Atomically rotates (row-locked): marks the presented token used and
-   * creates its successor in the same family. A token already used within
-   * `graceMs` yields `grace`; used earlier yields `reuse` AND revokes the
-   * whole family in the same transaction (the caller then revokes the grant).
+   * creates its successor in the same family — only for the client the grant
+   * belongs to and while the user may still sign in (otherwise `invalid`).
+   * A token already used within `graceMs` yields `grace`; used earlier yields
+   * `reuse` AND revokes the whole family (the caller then revokes the grant).
    */
   rotate(input: {
     tokenHash: string;
@@ -119,6 +120,7 @@ export interface IRefreshTokenRepository {
     now: Date;
     graceMs: number;
     idleTtlSeconds: number;
+    clientInternalId: string;
   }): Promise<RefreshRotation>;
   findByHash(tokenHash: string): Promise<{ token: RefreshTokenRecord; grant: GrantRecord } | null>;
   revokeFamily(familyId: string, at: Date): Promise<void>;

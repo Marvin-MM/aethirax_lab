@@ -390,10 +390,22 @@ describe('refresh token rotation, grace window and reuse (§8.7)', () => {
     expect(JSON.stringify(notice?.payload)).toContain('refresh_token_reuse');
   });
 
-  test('refresh is refused once the user must reset credentials', async () => {
+  test('refresh is refused once the user must reset credentials, without rotating the token', async () => {
     const { tokens, userId } = await fullCodeFlow('reset-required');
     await getPrismaClient().user.update({ where: { id: userId }, data: { credential_reset_required: true } });
     expect((await refresh(tokens['refresh_token']!)).json['error']).toBe('invalid_grant');
+    // Not rotated: once the flag clears, the same token still works (no reuse alarm).
+    await getPrismaClient().user.update({ where: { id: userId }, data: { credential_reset_required: false } });
+    expect((await refresh(tokens['refresh_token']!)).status).toBe(200);
+  });
+
+  test('a scope beyond the grant is refused before the token rotates', async () => {
+    const { tokens } = await fullCodeFlow('narrow-scope');
+    const wider = await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: tokens['refresh_token']!, scope: 'openid admin' }, webAuth());
+    expect(wider.json['error']).toBe('invalid_scope');
+    const narrower = await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: tokens['refresh_token']!, scope: 'openid' }, webAuth());
+    expect(narrower.status).toBe(200);
+    expect(narrower.json['scope']).toBe('openid');
   });
 
   test('a refresh token presented by another client is refused without rotating it', async () => {

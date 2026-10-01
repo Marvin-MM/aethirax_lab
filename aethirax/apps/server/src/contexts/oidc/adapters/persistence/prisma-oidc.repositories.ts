@@ -269,6 +269,13 @@ type RefreshRow = {
   issued_at: Date; used_at: Date | null; idle_expires_at: Date; absolute_expires_at: Date; revoked_at: Date | null;
 };
 
+type RotationRow = RefreshRow & {
+  g_id: string | null; g_user_id: string | null; g_client_id: string | null; g_sso_session_handle: string | null;
+  g_scopes: string[] | null; g_resources: string[] | null; g_acr: string | null; g_amr: string[] | null; g_auth_time: Date | null;
+  g_created_at: Date | null; g_last_used_at: Date | null; g_revoked_at: Date | null; user_ok: boolean | null;
+  new_id: string | null; new_issued_at: Date | null; new_idle_expires_at: Date | null; new_absolute_expires_at: Date | null;
+};
+
 function toRefresh(row: RefreshRow): RefreshTokenRecord {
   return {
     id: row.id,
@@ -301,50 +308,72 @@ export class PrismaRefreshTokenRepository implements IRefreshTokenRepository {
     return toRefresh(row);
   }
 
-  async rotate(input: { tokenHash: string; successorHash: string; now: Date; graceMs: number; idleTtlSeconds: number }): Promise<RefreshRotation> {
-    return this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<RefreshRow[]>`
+  /**
+   * One statement, one round trip, one commit (§14.8): lock the presented
+   * token, check its grant, client binding and user, insert the successor,
+   * mark the token used and touch the grant. Concurrent presentations queue
+   * on the row lock and re-read the token as updated, so exactly one rotates
+   * and the others see it used (grace window or reuse).
+   */
+  async rotate(input: { tokenHash: string; successorHash: string; now: Date; graceMs: number; idleTtlSeconds: number; clientInternalId: string }): Promise<RefreshRotation> {
+    const rows = await this.prisma.$queryRaw<RotationRow[]>`
+      WITH cur AS (
         SELECT id, grant_id, family_id, parent_id, successor_id, issued_at, used_at, idle_expires_at, absolute_expires_at, revoked_at
-        FROM oauth_refresh_tokens WHERE token_hash = ${input.tokenHash} FOR UPDATE`;
-      const row = rows[0];
-      if (!row) return { kind: 'invalid', reason: 'unknown' } as const;
-      const token = toRefresh(row);
-      const grantRow = await tx.oAuthGrant.findUnique({ where: { id: token.grantId } });
-      if (!grantRow) return { kind: 'invalid', reason: 'unknown' } as const;
-      const grant = toGrant(grantRow);
-
-      if (token.revokedAt || grant.revokedAt) return { kind: 'invalid', reason: 'revoked' } as const;
-
-      if (token.usedAt) {
-        if (input.now.getTime() - token.usedAt.getTime() <= input.graceMs) {
-          return { kind: 'grace', previous: token, grant } as const;
-        }
-        // Reuse outside the grace window: the family dies in this transaction;
-        // the caller revokes the grant (audit + back-channel logout).
-        await tx.oAuthRefreshToken.updateMany({ where: { family_id: token.familyId, revoked_at: null }, data: { revoked_at: input.now } });
-        return { kind: 'reuse', previous: token, grant } as const;
-      }
-
-      if (token.idleExpiresAt <= input.now || token.absoluteExpiresAt <= input.now) {
-        return { kind: 'invalid', reason: 'expired' } as const;
-      }
-
-      const idleExpiresAt = new Date(Math.min(input.now.getTime() + input.idleTtlSeconds * 1000, token.absoluteExpiresAt.getTime()));
-      const successor = await tx.oAuthRefreshToken.create({
-        data: {
-          grant_id: token.grantId,
-          family_id: token.familyId,
-          token_hash: input.successorHash,
-          parent_id: token.id,
-          idle_expires_at: idleExpiresAt,
-          absolute_expires_at: token.absoluteExpiresAt,
-          issued_at: input.now,
-        },
-      });
-      await tx.oAuthRefreshToken.update({ where: { id: token.id }, data: { used_at: input.now, successor_id: successor.id } });
-      await tx.oAuthGrant.update({ where: { id: grant.id }, data: { last_used_at: input.now } });
-      return { kind: 'rotated', previous: { ...token, usedAt: input.now, successorId: successor.id }, successor: toRefresh(successor), grant } as const;
+        FROM oauth_refresh_tokens WHERE token_hash = ${input.tokenHash} FOR UPDATE
+      ), g AS (
+        SELECT gr.id, gr.user_id, gr.client_id, gr.sso_session_handle, gr.scopes, gr.resources, gr.acr, gr.amr, gr.auth_time,
+               gr.created_at, gr.last_used_at, gr.revoked_at,
+               (u.is_active AND u.status = 'active' AND NOT u.credential_reset_required) AS user_ok
+        FROM cur JOIN oauth_grants gr ON gr.id = cur.grant_id JOIN users u ON u.id = gr.user_id
+      ), ins AS (
+        INSERT INTO oauth_refresh_tokens (id, grant_id, family_id, token_hash, parent_id, idle_expires_at, absolute_expires_at, issued_at)
+        SELECT gen_random_uuid(), cur.grant_id, cur.family_id, ${input.successorHash}, cur.id,
+               LEAST(${input.now}::timestamptz + make_interval(secs => ${input.idleTtlSeconds}), cur.absolute_expires_at),
+               cur.absolute_expires_at, ${input.now}::timestamptz
+        FROM cur JOIN g ON true
+        WHERE g.client_id = ${input.clientInternalId}::uuid AND g.user_ok AND g.revoked_at IS NULL
+          AND cur.used_at IS NULL AND cur.revoked_at IS NULL
+          AND cur.idle_expires_at > ${input.now}::timestamptz AND cur.absolute_expires_at > ${input.now}::timestamptz
+        RETURNING id, parent_id, issued_at, idle_expires_at, absolute_expires_at
+      ), mark AS (
+        UPDATE oauth_refresh_tokens t SET used_at = ${input.now}::timestamptz, successor_id = ins.id FROM ins WHERE t.id = ins.parent_id
+      ), touch AS (
+        UPDATE oauth_grants SET last_used_at = ${input.now}::timestamptz FROM ins, cur WHERE oauth_grants.id = cur.grant_id
+      )
+      SELECT cur.*, g.id AS g_id, g.user_id AS g_user_id, g.client_id AS g_client_id, g.sso_session_handle AS g_sso_session_handle,
+             g.scopes AS g_scopes, g.resources AS g_resources, g.acr AS g_acr, g.amr AS g_amr, g.auth_time AS g_auth_time,
+             g.created_at AS g_created_at, g.last_used_at AS g_last_used_at, g.revoked_at AS g_revoked_at, g.user_ok,
+             ins.id AS new_id, ins.issued_at AS new_issued_at, ins.idle_expires_at AS new_idle_expires_at, ins.absolute_expires_at AS new_absolute_expires_at
+      FROM cur LEFT JOIN g ON true LEFT JOIN ins ON true`;
+    const row = rows[0];
+    if (!row || !row.g_id) return { kind: 'invalid', reason: 'unknown' };
+    const token = toRefresh(row);
+    const grant = toGrant({
+      id: row.g_id, user_id: row.g_user_id!, client_id: row.g_client_id!, sso_session_handle: row.g_sso_session_handle!,
+      scopes: row.g_scopes!, resources: row.g_resources!, acr: row.g_acr!, amr: row.g_amr!, auth_time: row.g_auth_time!,
+      created_at: row.g_created_at!, last_used_at: row.g_last_used_at, revoked_at: row.g_revoked_at,
     });
+    if (grant.clientInternalId !== input.clientInternalId) return { kind: 'invalid', reason: 'client_mismatch' };
+    if (!row.user_ok) return { kind: 'invalid', reason: 'user_inactive' };
+
+    if (row.new_id) {
+      const successor: RefreshTokenRecord = {
+        id: row.new_id, grantId: token.grantId, familyId: token.familyId, parentId: token.id, successorId: null,
+        issuedAt: row.new_issued_at!, usedAt: null, idleExpiresAt: row.new_idle_expires_at!, absoluteExpiresAt: row.new_absolute_expires_at!, revokedAt: null,
+      };
+      return { kind: 'rotated', previous: { ...token, usedAt: input.now, successorId: successor.id }, successor, grant: { ...grant, lastUsedAt: input.now } };
+    }
+    if (token.revokedAt || grant.revokedAt) return { kind: 'invalid', reason: 'revoked' };
+    if (token.usedAt) {
+      if (input.now.getTime() - token.usedAt.getTime() <= input.graceMs) return { kind: 'grace', previous: token, grant };
+      // Reuse outside the grace window: the family dies now; the caller
+      // revokes the grant (audit + back-channel logout). A concurrent
+      // rotation of a later family member is blocked by this update's row
+      // locks, or revoked by it.
+      await this.prisma.oAuthRefreshToken.updateMany({ where: { family_id: token.familyId, revoked_at: null }, data: { revoked_at: input.now } });
+      return { kind: 'reuse', previous: token, grant };
+    }
+    return { kind: 'invalid', reason: 'expired' };
   }
 
   async findByHash(tokenHash: string): Promise<{ token: RefreshTokenRecord; grant: GrantRecord } | null> {
