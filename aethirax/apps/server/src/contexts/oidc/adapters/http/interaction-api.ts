@@ -208,6 +208,11 @@ export function createInteractionApi(deps: InteractionApiDeps) {
         // the e-mail verified in another tab) and completes it when possible.
         return respond(ctx, state, await signIn.advance(state, rc));
       })
+      .get('/interactions/:id/signup', async ({ request, body, params, set }) => {
+        const ctx = { request, body, params, set } as unknown as Ctx;
+        const state = await interactions.load(ctx.params['id']!, bindingSecret(ctx));
+        return view(state, await signIn.signupStep(state, await context(ctx)));
+      })
       .post('/interactions/:id/logout', async ({ request, body, params, set }) => {
         const ctx = { request, body, params, set } as unknown as Ctx;
         const input = parse(logoutConfirmSchema, ctx.body);

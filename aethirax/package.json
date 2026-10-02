@@ -9,14 +9,17 @@
   "scripts": {
     "dev:server": "bun run --filter @aethirax/server dev",
     "typecheck": "bun run --filter '*' typecheck",
-    "lint": "bun run --filter @aethirax/server lint",
+    "lint": "bun run --filter @aethirax/server lint && bun run --filter @aethirax/web lint",
     "test": "bun run --filter @aethirax/server test",
     "test:unit": "bun run --filter @aethirax/server test:unit",
     "test:integration": "bun run --filter @aethirax/server test:integration",
     "docker:up": "docker compose -f infra/docker/docker-compose.yml up -d --build",
     "docker:up:infra": "docker compose -f infra/docker/docker-compose.yml up -d postgres redis",
     "docker:down": "docker compose -f infra/docker/docker-compose.yml down",
-    "docker:logs": "docker compose -f infra/docker/docker-compose.yml logs -f server"
+    "docker:logs": "docker compose -f infra/docker/docker-compose.yml logs -f server",
+    "test:web": "bun run --filter @aethirax/web test",
+    "test:e2e": "bun run --filter @aethirax/web test:e2e",
+    "dev:web": "bun run --filter @aethirax/web dev"
   },
   "devDependencies": {
     "typescript": "5.9.3",

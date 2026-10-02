@@ -230,6 +230,8 @@ const envSchema = z.object({
 
   // ---- Email (Priority 13: Resend is the only provider, dev and prod) -------
   RESEND_API_KEY: z.string().min(1, 'RESEND_API_KEY is required'),
+  /** Resend API base URL. Overridden only for local end-to-end tests (a mail sink); HTTPS in production. */
+  RESEND_API_URL: z.string().url().default('https://api.resend.com'),
   EMAIL_FROM_ADDRESS: z.string().email('EMAIL_FROM_ADDRESS must be a valid email'),
   EMAIL_FROM_NAME: z.string().min(1).default('Aethirax'),
   EMAIL_REPLY_TO: z.string().email().optional(),
@@ -359,6 +361,9 @@ const envSchema = z.object({
 const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
   if (env.NODE_ENV === 'production' && !env.PUBLIC_ORIGIN.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['PUBLIC_ORIGIN'], message: 'PUBLIC_ORIGIN must be https:// in production' });
+  }
+  if (env.NODE_ENV === 'production' && !env.RESEND_API_URL.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['RESEND_API_URL'], message: 'RESEND_API_URL must be https:// in production' });
   }
   if (env.NODE_ENV === 'production' && env.WEBHOOK_ALLOW_PRIVATE_TARGETS) {
     ctx.addIssue({ code: 'custom', path: ['WEBHOOK_ALLOW_PRIVATE_TARGETS'], message: 'WEBHOOK_ALLOW_PRIVATE_TARGETS must not be enabled in production' });

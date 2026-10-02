@@ -15,6 +15,8 @@ import { getPrismaClient, disconnectPrisma } from '../src/adapters/outbound/pers
 import { PrismaClientRepository } from '../src/contexts/oidc/adapters/persistence/prisma-oidc.repositories.js';
 import { ClientRegistrationService, type RegisterClientInput } from '../src/contexts/oidc/application/client-registration.service.js';
 import { resolveKeyRing } from '../src/shared/crypto/key-ring.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 const env = validateEnv();
 if (env.NODE_ENV === 'production') {
@@ -23,6 +25,10 @@ if (env.NODE_ENV === 'production') {
 }
 
 const mockOrigin = process.env['MOCK_CLIENT_ORIGIN'] ?? 'http://localhost:4000';
+/** Where the server reaches the mock client (differs inside a container network). */
+const mockBackchannel = process.env['MOCK_CLIENT_BACKCHANNEL_URL'] ?? `${mockOrigin}/backchannel-logout`;
+/** Optional: the mock web client's credentials for apps/mock-client (local stacks only). */
+const stateFile = process.env['MOCK_CLIENT_STATE_FILE'];
 const clients = new PrismaClientRepository(getPrismaClient());
 const registration = new ClientRegistrationService(
   clients,
@@ -37,7 +43,9 @@ const seeds: RegisterClientInput[] = [
     redirectUris: [`${mockOrigin}/callback`],
     postLogoutRedirectUris: [`${mockOrigin}/`],
     returnUrls: [`${mockOrigin}/`],
-    backchannelLogoutUri: `${mockOrigin}/backchannel-logout`,
+    backchannelLogoutUri: mockBackchannel,
+    allowedScopes: ['openid', 'profile', 'email', 'offline_access', 'account:profile.read', 'account:sessions.read', 'account:sessions.revoke', 'account:apps.read'],
+    allowedResources: env.ACCOUNT_API_RESOURCE ? [env.ACCOUNT_API_RESOURCE] : [],
     allowInsecureLocalhost: true,
     branding: { display_name: 'Mock Web Client' },
   },
@@ -57,6 +65,13 @@ for (const seed of seeds) {
   }
   const { client, clientSecret } = await registration.register(seed);
   console.log(`[seed-dev-clients] created ${client.clientId} (${client.type})`);
-  if (clientSecret) console.log(`  client_secret (shown once): ${clientSecret}`);
+  if (clientSecret && stateFile && client.clientId === 'aethirax-mock-web') {
+    mkdirSync(dirname(stateFile), { recursive: true });
+    // Read by the mock-client container (another user); local test credentials only.
+    writeFileSync(stateFile, JSON.stringify({ clientId: client.clientId, clientSecret, issuer: env.PUBLIC_ORIGIN, accountApi: env.ACCOUNT_API_RESOURCE ?? null }, null, 2), { mode: 0o644 });
+    console.log(`  credentials written to ${stateFile}`);
+  } else if (clientSecret) {
+    console.log(`  client_secret (shown once): ${clientSecret}`);
+  }
 }
 await disconnectPrisma();

@@ -1,0 +1,48 @@
+# Aethirax reverse proxy (§17.7): one origin for the server's public
+# endpoints and the hosted web app.
+#
+#   /oauth/*  /.well-known/*  /jwks.json  /api/*   → server (public listener)
+#   everything else                                → web
+#
+# The server's Interaction API listener and gRPC are never routed here.
+# TLS terminates here in production (set SITE_ADDRESS to the domain and drop
+# `auto_https off`); local development and end-to-end tests use plain HTTP on
+# localhost, which browsers treat as a secure context.
+{
+	admin off
+	auto_https off
+	# No `trusted_proxies`: Caddy replaces any client-sent X-Forwarded-For with
+	# the real peer address. Behind a load balancer, list its address here.
+}
+
+{$SITE_ADDRESS::8080} {
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		-Server
+		-Via
+	}
+
+	# The server's health endpoints are for the orchestrator, not the internet.
+	@health path /health /health/*
+	handle @health {
+		respond 404
+	}
+
+	@server path /oauth/* /.well-known/* /jwks.json /api/*
+	handle @server {
+		reverse_proxy {$SERVER_UPSTREAM:server:5000} {
+			header_up -X-Aethirax-Client-Ip
+			header_up -X-Aethirax-User-Agent
+		}
+	}
+
+	handle {
+		reverse_proxy {$WEB_UPSTREAM:web:3000} {
+			header_up -X-Aethirax-Client-Ip
+			header_up -X-Aethirax-User-Agent
+		}
+	}
+}

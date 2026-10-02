@@ -168,7 +168,9 @@ export class PrismaVerificationRepository implements IVerificationRepository {
         result = { success: true };
       },
       {
-        isolationLevel: 'Serializable',
+        // Read Committed: the code row is locked (FOR UPDATE) and re-checked
+        // under the lock, which is what makes a code single-use. Serializable
+        // would only add false-positive conflicts under concurrent sign-ups.
         timeout: 10000,
       },
     );
@@ -315,7 +317,9 @@ export class PrismaVerificationRepository implements IVerificationRepository {
         };
       },
       {
-        isolationLevel: 'Serializable',
+        // Read Committed: the code row is locked (FOR UPDATE) and re-checked
+        // under the lock, which is what makes a code single-use. Serializable
+        // would only add false-positive conflicts under concurrent sign-ups.
         timeout: 10000,
       },
     );

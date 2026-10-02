@@ -1,0 +1,73 @@
+import './lib/zod-messages';
+import { useTranslation } from 'react-i18next';
+import {
+  isRouteErrorResponse,
+  Links,
+  Meta,
+  Outlet,
+  Scripts,
+  useRouteLoaderData,
+  type LinksFunction,
+} from 'react-router';
+import type { Route } from './+types/root';
+import stylesheet from './app.css?url';
+import { config, publicConfig } from './lib/config.server';
+import { negotiateLocale } from './lib/i18n';
+import { useNonce } from './lib/nonce';
+import { brandStyle } from './lib/branding';
+import { useBranding } from './lib/use-branding';
+import { AuthLayout } from './components/auth-layout';
+import { NavigationFocus } from './components/navigation-focus';
+
+export const links: LinksFunction = () => [{ rel: 'stylesheet', href: stylesheet }];
+
+export function loader({ request }: Route.LoaderArgs) {
+  const url = new URL(request.url);
+  return {
+    locale: negotiateLocale(url.searchParams.get('ui_locales'), request.headers.get('accept-language'), config().DEFAULT_LOCALE),
+    publicConfig: publicConfig(),
+  };
+}
+
+export function Layout({ children }: { children: React.ReactNode }) {
+  const data = useRouteLoaderData<typeof loader>('root');
+  const nonce = useNonce();
+  const branding = useBranding();
+  const css = branding ? brandStyle(branding) : null;
+  return (
+    <html lang={data?.locale ?? 'en'} dir="ltr">
+      <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="strict-origin-when-cross-origin" />
+        <Meta />
+        <Links />
+        {css ? <style nonce={nonce}>{css}</style> : null}
+      </head>
+      <body className="min-h-dvh bg-surface text-ink antialiased">
+        {children}
+        <NavigationFocus />
+        <Scripts nonce={nonce} />
+      </body>
+    </html>
+  );
+}
+
+export default function App() {
+  return <Outlet />;
+}
+
+export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
+  const { t } = useTranslation();
+  // Never echo request details: status-based copy only.
+  const notFound = isRouteErrorResponse(error) && error.status === 404;
+  return (
+    <AuthLayout title={notFound ? t('errorPage.notFoundTitle') : t('errorPage.title')}>
+      <p className="text-ink-muted">{notFound ? t('errorPage.notFoundBody') : t('errorPage.body')}</p>
+      <p className="mt-6">
+        <a className="link" href="/account">{t('errorPage.home')}</a>
+      </p>
+    </AuthLayout>
+  );
+}

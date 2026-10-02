@@ -26,7 +26,7 @@ env:
 
 jobs:
   static:
-    name: Typecheck, lint, unit tests
+    name: Typecheck, lint, unit tests (server, web)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -38,9 +38,12 @@ jobs:
       - run: bun run --filter @aethirax/server db:generate
       - run: bun run typecheck
       - run: bun run lint
-      - name: Unit tests
+      - name: Unit tests (server)
         working-directory: aethirax/apps/server
         run: bun run test:unit
+      - name: Unit tests (web)
+        working-directory: aethirax/apps/web
+        run: bun run test
       - name: Argon2id latency budget
         working-directory: aethirax/apps/server
         run: bun run bench:argon2
@@ -93,6 +96,52 @@ jobs:
           path: aethirax/apps/server/test-artifacts/logs.ndjson
           retention-days: 3
 
+  e2e:
+    name: End-to-end (Playwright, JS and no-JS), accessibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16.13-alpine@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50
+        env:
+          POSTGRES_USER: aethirax
+          POSTGRES_PASSWORD: aethirax-ci
+          POSTGRES_DB: aethirax
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U aethirax" --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7.4.8-alpine@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      # e2e/stack.ts derives `aethirax_e2e` and Redis db 14 from these.
+      E2E_DATABASE_URL: postgresql://aethirax:aethirax-ci@localhost:5432/postgres
+      E2E_REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: '${{ env.BUN_VERSION }}' }
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @aethirax/server db:generate
+      - name: Playwright browser
+        working-directory: aethirax/apps/web
+        run: bunx playwright install --with-deps chromium
+      - name: End-to-end suite (stack started by Playwright through the proxy)
+        working-directory: aethirax/apps/web
+        run: bunx playwright test
+      - name: Keep the report and stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-report
+          path: |
+            aethirax/apps/web/playwright-report
+            aethirax/apps/web/e2e/.stack/*.log
+          retention-days: 3
+
   security:
     name: Secrets, SAST, dependencies
     runs-on: ubuntu-24.04
@@ -122,26 +171,42 @@ jobs:
             --lockfile=aethirax/bun.lock
 
   image:
-    name: Container image, Trivy, SBOM
+    name: Container images (server, web), Trivy, SBOM
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [static]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: Build the runtime image
-        run: docker build -f apps/server/Dockerfile --target runner -t aethirax-server:ci .
-      - name: Trivy (fail on HIGH/CRITICAL with a fix available)
+      - name: Build the runtime images
+        run: |
+          docker build -f apps/server/Dockerfile --target runner -t aethirax-server:ci .
+          docker build -f apps/web/Dockerfile -t aethirax-web:ci .
+      - name: Trivy server image (fail on HIGH/CRITICAL with a fix available)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: aethirax-server:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
-      - name: SBOM (Syft, SPDX)
+      - name: Trivy web image (fail on HIGH/CRITICAL with a fix available)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: aethirax-web:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: SBOM server (Syft, SPDX)
         uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
           image: aethirax-server:ci
           format: spdx-json
           output-file: aethirax-server.spdx.json
+          upload-artifact: true
+      - name: SBOM web (Syft, SPDX)
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: aethirax-web:ci
+          format: spdx-json
+          output-file: aethirax-web.spdx.json
           upload-artifact: true

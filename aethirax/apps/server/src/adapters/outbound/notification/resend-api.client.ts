@@ -5,6 +5,8 @@
  */
 export interface ResendApiConfig {
   apiKey: string;
+  /** Default https://api.resend.com (a local mail sink in end-to-end tests). */
+  baseUrl?: string;
   fromAddress: string;
   fromName: string;
   replyTo?: string;
@@ -29,7 +31,7 @@ export class ResendApiClient {
   constructor(private readonly config: ResendApiConfig) {}
 
   async send(input: ResendSendInput): Promise<{ id: string }> {
-    const response = await fetch('https://api.resend.com/emails', {
+    const response = await fetch(`${(this.config.baseUrl ?? 'https://api.resend.com').replace(/\/$/, '')}/emails`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.config.apiKey}`,

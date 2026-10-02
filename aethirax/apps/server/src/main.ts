@@ -138,6 +138,7 @@ async function bootstrap() {
     new PrismaEmailOutboxRepository(prisma),
     new ResendApiClient({
       apiKey: env.RESEND_API_KEY,
+      baseUrl: env.RESEND_API_URL,
       fromAddress: env.EMAIL_FROM_ADDRESS,
       fromName: env.EMAIL_FROM_NAME,
       ...(env.EMAIL_REPLY_TO && { replyTo: env.EMAIL_REPLY_TO }),

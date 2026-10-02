@@ -15,6 +15,12 @@
  *
  * Work deferred with `afterCommit` runs after a successful commit, in order,
  * with its own errors logged; it is dropped when the transaction rolls back.
+ *
+ * A transaction that fails with a serialization failure or a deadlock
+ * (SQLSTATE 40001 / 40P01, expected under Serializable isolation) is retried
+ * as a whole, a few times with jitter. Work inside a unit of work must
+ * therefore be safe to run again: database writes roll back; anything else
+ * (Redis counters, logs) may repeat.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { PrismaClientType } from './prisma-client.js';
@@ -43,8 +49,38 @@ function openState(): UnitOfWorkState | undefined {
 
 type TransactionOptions = Parameters<PrismaClientType['$transaction']>[1];
 
-/** Opens a transaction on the shared client and makes it the ambient one for `work`. */
+const MAX_ATTEMPTS = 3;
+
+/** Serialization failure or deadlock: the transaction may simply be run again. */
+export function isRetryableTransactionError(err: unknown): boolean {
+  const e = err as {
+    code?: unknown;
+    message?: unknown;
+    cause?: { originalCode?: unknown; kind?: unknown };
+    meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown; kind?: unknown } } };
+  } | null;
+  const adapter = e?.meta?.driverAdapterError?.cause;
+  const codes = [e?.code, e?.cause?.originalCode, e?.meta?.code, adapter?.originalCode];
+  if (codes.includes('40001') || codes.includes('40P01') || codes.includes('P2034')) return true;
+  if (e?.cause?.kind === 'TransactionWriteConflict' || adapter?.kind === 'TransactionWriteConflict') return true;
+  // Raw queries (P2010) report the SQLSTATE in the message.
+  return e?.code === 'P2010' && typeof e.message === 'string' && /Code: `(40001|40P01)`/.test(e.message);
+}
+
+/** Opens a transaction on the shared client and makes it the ambient one for `work`; retries serialization failures. */
 async function runInNewTransaction<T>(prisma: PrismaClientType, work: (tx: TransactionClient) => Promise<T>, options?: TransactionOptions): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await runOnce(prisma, work, options);
+    } catch (err) {
+      if (attempt >= MAX_ATTEMPTS || !isRetryableTransactionError(err)) throw err;
+      logger.warn({ attempt }, '[UnitOfWork] serialization conflict, retrying the transaction');
+      await new Promise((r) => setTimeout(r, 10 * attempt + Math.floor(Math.random() * 25)));
+    }
+  }
+}
+
+async function runOnce<T>(prisma: PrismaClientType, work: (tx: TransactionClient) => Promise<T>, options?: TransactionOptions): Promise<T> {
   const afterCommit: (() => Promise<unknown>)[] = [];
   let state: UnitOfWorkState | undefined;
   try {

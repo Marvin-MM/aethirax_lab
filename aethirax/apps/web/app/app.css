@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Compiled to one static stylesheet: no runtime CSS-in-JS,
+ * nothing inline (strict CSP). Contrast targets WCAG 2.2 AA in both themes.
+ */
+:root {
+  --brand: #1d4ed8;
+  --brand-fg: #ffffff;
+  --surface: #f8fafc;
+  --panel: #ffffff;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --line: #cbd5e1;
+  --danger: #b91c1c;
+  --danger-surface: #fef2f2;
+  --success: #15803d;
+  --success-surface: #f0fdf4;
+  --focus: #2563eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #0b1120;
+    --panel: #111827;
+    --ink: #f1f5f9;
+    --ink-muted: #cbd5e1;
+    --line: #475569;
+    --danger: #fca5a5;
+    --danger-surface: #3b0d0d;
+    --success: #86efac;
+    --success-surface: #052e16;
+    --focus: #93c5fd;
+  }
+}
+
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-fg: var(--brand-fg);
+  --color-surface: var(--surface);
+  --color-panel: var(--panel);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-danger: var(--danger);
+  --color-danger-surface: var(--danger-surface);
+  --color-success: var(--success);
+  --color-success-surface: var(--success-surface);
+  --color-focus: var(--focus);
+}
+
+@layer base {
+  :focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+}
+
+@layer components {
+  .link {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font-weight: 500;
+  }
+  .link:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

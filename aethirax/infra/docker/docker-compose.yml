@@ -3,13 +3,17 @@
 #
 #   docker compose -f infra/docker/docker-compose.yml up -d --build
 #
-# Paths are relative to this file. The build context is the workspace root
-# (aethirax/) so the server image can include packages/proto and
-# packages/contracts. The proxy, hosted web UI and mock client are added in
-# Phase 12.
+# Open http://localhost:8080 (proxy: server + hosted UI on one origin) and the
+# mock product at http://localhost:4000. Codes the server e-mails land in the
+# mail sink: http://localhost:4200/messages?to=<address>.
 #
-# Host ports are configurable and default to values that avoid other local
-# stacks. Postgres/Redis images are pinned by digest.
+# Paths are relative to this file; build contexts are the workspace root
+# (aethirax/). Host ports are configurable and default to values that avoid
+# other local stacks. Images are pinned by digest.
+#
+# Required: AETHIRAX_INTERNAL_API_SECRET (32+ random characters), shared by
+# the server and the web app, e.g. in infra/docker/.env (gitignored):
+#   AETHIRAX_INTERNAL_API_SECRET=$(openssl rand -hex 32)
 # =============================================================================
 name: aethirax
 
@@ -17,6 +21,17 @@ x-server-env: &server-env
   DATABASE_URL: "postgresql://aethirax:aethirax@postgres:5432/aethirax?schema=public"
   REDIS_URL: "redis://redis:6379/0"
   DB_POOL_MAX: "5"
+  PUBLIC_ORIGIN: "http://localhost:${AETHIRAX_PUBLIC_PORT:-8080}"
+  ACCOUNT_API_RESOURCE: "http://localhost:${AETHIRAX_PUBLIC_PORT:-8080}/api/account/v1"
+  CORS_ORIGINS: "http://localhost:${AETHIRAX_PUBLIC_PORT:-8080}"
+  INTERNAL_API_SECRET: "${AETHIRAX_INTERNAL_API_SECRET:?set AETHIRAX_INTERNAL_API_SECRET (see the header of this file)}"
+  # The proxy is the only peer whose X-Forwarded-For is trusted.
+  TRUSTED_PROXY_CIDRS: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+  # Local stack only: e-mail goes to the mail sink, back-channel logout to the
+  # mock client on the private network.
+  RESEND_API_URL: "http://mock-client:4200"
+  RESEND_API_KEY: "${AETHIRAX_MAIL_SINK_KEY:-local-mail-sink}"
+  WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
 
 services:
   postgres:
@@ -81,6 +96,31 @@ services:
     restart: "no"
     networks: [aethirax]
 
+  # One-off: development OAuth clients (writes the mock client's credentials).
+  seed:
+    build:
+      context: ../..
+      dockerfile: apps/server/Dockerfile
+      target: migrate
+    container_name: aethirax-seed
+    env_file:
+      - path: ../../apps/server/.env
+        required: false
+    environment:
+      <<: *server-env
+      NODE_ENV: development
+      MOCK_CLIENT_ORIGIN: "http://localhost:${AETHIRAX_MOCK_PORT:-4000}"
+      MOCK_CLIENT_BACKCHANNEL_URL: "http://mock-client:4100/backchannel-logout"
+      MOCK_CLIENT_STATE_FILE: /state/mock-client.json
+    command: ["bun", "run", "scripts/seed-dev-clients.ts"]
+    volumes:
+      - mock-state:/state
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    networks: [aethirax]
+
   server:
     build:
       context: ../..
@@ -97,6 +137,7 @@ services:
       # Reachable by the hosted web app over the compose network only.
       INTERNAL_API_HOST: 0.0.0.0
     ports:
+      # Browsers use the proxy; this direct port is for local API debugging.
       - "127.0.0.1:${AETHIRAX_HTTP_PORT:-5000}:5000"   # public HTTP (OIDC, APIs)
       - "127.0.0.1:${AETHIRAX_GRPC_PORT:-50051}:50051" # gRPC (private network only in production)
       # The Interaction API port (5001) is deliberately NOT published.
@@ -119,9 +160,69 @@ services:
       retries: 3
     networks: [aethirax]
 
+  web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    container_name: aethirax-web
+    restart: unless-stopped
+    environment:
+      PUBLIC_ORIGIN: "http://localhost:${AETHIRAX_PUBLIC_PORT:-8080}"
+      SERVER_INTERNAL_URL: "http://server:5001"
+      INTERNAL_API_SECRET: "${AETHIRAX_INTERNAL_API_SECRET:?set AETHIRAX_INTERNAL_API_SECRET}"
+      TRUSTED_PROXY_CIDRS: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+    depends_on:
+      server:
+        condition: service_healthy
+    networks: [aethirax]
+
+  # One origin for the server's public endpoints and the hosted UI (§17.7).
+  proxy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    container_name: aethirax-proxy
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ":8080"
+      SERVER_UPSTREAM: "server:5000"
+      WEB_UPSTREAM: "web:3000"
+    volumes:
+      - ../proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${AETHIRAX_PUBLIC_PORT:-8080}:8080"
+    depends_on:
+      - server
+      - web
+    networks: [aethirax]
+
+  # Test fixture: a product using Aethirax, and the mail sink (never deployed).
+  mock-client:
+    build:
+      context: ../..
+      dockerfile: apps/mock-client/Dockerfile
+    container_name: aethirax-mock-client
+    restart: unless-stopped
+    environment:
+      MOCK_CLIENT_PORT: "4100"
+      MOCK_CLIENT_ORIGIN: "http://localhost:${AETHIRAX_MOCK_PORT:-4000}"
+      E2E_STATE_FILE: /state/mock-client.json
+      ISSUER_INTERNAL_URL: "http://proxy:8080"
+      MAIL_SINK_PORT: "4200"
+      MAIL_SINK_HOST: "0.0.0.0"
+      RESEND_API_KEY: "${AETHIRAX_MAIL_SINK_KEY:-local-mail-sink}"
+    volumes:
+      - mock-state:/state:ro
+    ports:
+      - "127.0.0.1:${AETHIRAX_MOCK_PORT:-4000}:4100"
+      - "127.0.0.1:${AETHIRAX_MAIL_SINK_PORT:-4200}:4200"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    networks: [aethirax]
+
 volumes:
   postgres-data:
   redis-data:
+  mock-state:
 
 networks:
   aethirax:

@@ -45,7 +45,9 @@ export class PrismaRecoveryCodeRepository implements IRecoveryCodeRepository {
           }
         }
       },
-      { isolationLevel: 'Serializable', timeout: 10000 },
+      // Read Committed: the candidate rows are locked (FOR UPDATE) and `used_at`
+      // is re-checked under the lock, so a code is consumed once.
+      { timeout: 10000 },
     );
 
     return consumed;

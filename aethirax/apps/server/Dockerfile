@@ -16,6 +16,8 @@ FROM ${BUN_IMAGE} AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/server/package.json apps/server/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY apps/mock-client/package.json apps/mock-client/package.json
 COPY packages/proto/package.json packages/proto/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN bun install --frozen-lockfile --filter @aethirax/server
@@ -48,6 +50,8 @@ FROM ${BUN_IMAGE} AS prod-deps
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/server/package.json apps/server/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY apps/mock-client/package.json apps/mock-client/package.json
 COPY packages/proto/package.json packages/proto/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN bun install --frozen-lockfile --production --filter @aethirax/server

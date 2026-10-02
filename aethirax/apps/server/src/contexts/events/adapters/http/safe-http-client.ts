@@ -64,7 +64,24 @@ export class SafeHttpClient implements IOutboundHttpClient {
     if (!this.options.allowPrivateTargets && addresses.some((a) => isBlockedAddress(a.address))) {
       throw new OutboundTargetBlockedError('resolves to a private or reserved address');
     }
-    const pinned = addresses[0]!;
+    // Every address was vetted above; try them in resolver order (like any
+    // client would, e.g. IPv6 then IPv4), each connection pinned to its
+    // address. Only a failure to connect moves on to the next address: once
+    // a request reached a receiver, it is not sent again from here.
+    let lastError: unknown = null;
+    for (const pinned of addresses) {
+      try {
+        return await this.sendTo(url, host, pinned, body, headers);
+      } catch (err) {
+        lastError = err;
+        if (!isConnectError(err)) throw err;
+      }
+    }
+    throw lastError;
+  }
+
+  private sendTo(url: URL, host: string, pinned: { address: string; family: number }, body: string, headers: Record<string, string>): Promise<OutboundResponse> {
+    const secure = url.protocol === 'https:';
     const lookup: LookupFunction = (_hostname, options, callback) => {
       if ((options as { all?: boolean }).all) (callback as (e: null, a: { address: string; family: number }[]) => void)(null, [pinned]);
       else (callback as (e: null, a: string, f: number) => void)(null, pinned.address, pinned.family);
@@ -103,4 +120,12 @@ export class SafeHttpClient implements IOutboundHttpClient {
       return [];
     }
   }
+}
+
+const CONNECT_ERRORS = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL']);
+
+/** The connection itself failed (nothing was delivered): the next address may work. */
+function isConnectError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && CONNECT_ERRORS.has(code);
 }

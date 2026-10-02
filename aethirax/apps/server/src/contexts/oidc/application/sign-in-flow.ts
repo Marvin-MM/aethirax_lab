@@ -211,6 +211,21 @@ export class SignInFlow {
     return this.advance(state, ctx);
   }
 
+  /**
+   * The signup form for this interaction (§6.5): the documents to accept and
+   * whether a challenge is needed. Only offered before anyone signed in.
+   */
+  async signupStep(state: InteractionState, ctx: RequestContext): Promise<InteractionStep> {
+    if (state.subject && hasPrimaryFactor(effectiveFactors(state))) throw new AuthError('Unexpected step.', 'INTERACTION_STEP_INVALID', 409);
+    if (!(await this.deps.signupEnabled())) throw new AuthError('Sign-up is temporarily unavailable.', 'FEATURE_DISABLED', 503);
+    const documents = await this.deps.legal.current();
+    return {
+      type: 'show_signup',
+      documents: documents.map(toLegalSummary),
+      turnstile_required: this.deps.bot ? await this.deps.bot.challengeRequired('signup', ctx.ipAddress) : false,
+    };
+  }
+
   /** "Use a different account": drops the pending provider link. */
   async cancelPendingLink(state: InteractionState, ctx: RequestContext): Promise<FlowOutcome> {
     delete state.pendingLink;
