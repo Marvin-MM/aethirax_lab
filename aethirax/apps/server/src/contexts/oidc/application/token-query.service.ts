@@ -43,7 +43,7 @@ export class TokenQueryService {
   async verifyAccessToken(token: string): Promise<{ claims: Claims; user: User } | null> {
     let claims: Claims;
     try {
-      claims = await this.deps.signer.verify(token, { typ: 'at+jwt', clockToleranceSeconds: 0 });
+      claims = await this.deps.signer.verify(token, { typ: 'at+jwt', clockToleranceSeconds: 0, algorithms: ['ES256'] });
     } catch {
       return null;
     }

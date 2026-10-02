@@ -59,6 +59,9 @@ test.describe('core flows', () => {
     await expectAccessible(page);
 
     await page.getByRole('link', { name: 'Forgot password?' }).click();
+    // Client-side navigation keeps the sign-in page (which has its own e-mail
+    // field) on screen until the next route's loader returns.
+    await expect(page.getByRole('heading', { level: 1, name: 'Reset your password' })).toBeVisible();
     await page.getByLabel('E-mail address').fill(email);
     const since = Date.now();
     await page.getByRole('button', { name: 'Send code' }).click();

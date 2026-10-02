@@ -35,5 +35,7 @@ export default defineConfig({
     reuseExistingServer: !process.env['CI'],
     timeout: 180_000,
     stdout: 'pipe',
+    // SIGTERM (not the default SIGKILL) so e2e/stack.ts stops its children and the proxy container.
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 20_000 },
   },
 });

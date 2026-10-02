@@ -1,0 +1,6 @@
+[
+  { "test-name": "oidcc-scope-address", "variant": "*", "configuration-filename": "*aethirax-oidcc.json", "comment": "The address scope is not supported (no address data is held)." },
+  { "test-name": "oidcc-scope-phone", "variant": "*", "configuration-filename": "*aethirax-oidcc.json", "comment": "The phone scope is not supported." },
+  { "test-name": "oidcc-scope-all", "variant": "*", "configuration-filename": "*aethirax-oidcc.json", "comment": "Needs the address and phone scopes." },
+  { "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported", "variant": "*", "configuration-filename": "*aethirax-oidcc.json", "comment": "Request objects are not supported (request_parameter_supported: false)." }
+]

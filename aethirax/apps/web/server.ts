@@ -16,7 +16,7 @@ import { resolve, sep } from 'node:path';
 import { createRequestHandler, type AppLoadContext, type ServerBuild } from 'react-router';
 import { config } from './app/lib/config.server';
 import type { WebLoadContext } from './app/lib/load-context';
-import { clientIp, trustedProxies } from './app/lib/net.server';
+import { asPublicRequest, clientIp, trustedProxies } from './app/lib/net.server';
 import { securityHeaders } from './app/lib/security-headers.server';
 
 const cfg = config();
@@ -79,9 +79,10 @@ const server = Bun.serve({
       allowTurnstile: { value: false },
       leaving: { value: null },
     };
+    const publicRequest = asPublicRequest(request, cfg.publicOrigin);
     let response: Response;
     try {
-      response = await handle(request, context as unknown as AppLoadContext);
+      response = await handle(publicRequest, context as unknown as AppLoadContext);
     } catch (err) {
       console.error('[web] request failed', err instanceof Error ? err.message : err);
       response = new Response('Internal Server Error', { status: 500 });

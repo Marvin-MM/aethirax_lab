@@ -7,7 +7,9 @@
  * amr, auth_time. No tenant claim (D7).
  *
  * ID tokens: iss, sub, aud (client_id), exp, iat, auth_time, nonce, acr,
- * amr, sid, plus email/email_verified (email scope) and name (profile scope).
+ * amr, sid, plus email/email_verified (email scope) and name, given_name,
+ * family_name (profile scope). Signed with the client's
+ * `id_token_signed_response_alg` (ES256 by default; RS256 available).
  *
  * `sub` is the stable user UUID, identical across every first-party product.
  */
@@ -23,6 +25,8 @@ export interface TokenSubject {
   email: string;
   emailVerified: boolean;
   name: string;
+  givenName: string;
+  familyName: string;
 }
 
 export interface TokenContext {
@@ -104,7 +108,7 @@ export class TokenIssuer {
     if (options.accessToken) claims['at_hash'] = halfHash(options.accessToken);
     if (options.code) claims['c_hash'] = halfHash(options.code);
     Object.assign(claims, this.profileClaims(subject, ctx.scopes));
-    return this.signer.sign(claims, 'JWT');
+    return this.signer.sign(claims, 'JWT', client.idTokenSignedResponseAlg);
   }
 
   /** Claims released for the granted scopes (ID token and userinfo). */
@@ -114,7 +118,11 @@ export class TokenIssuer {
       claims['email'] = subject.email;
       claims['email_verified'] = subject.emailVerified;
     }
-    if (scopes.includes('profile')) claims['name'] = subject.name;
+    if (scopes.includes('profile')) {
+      claims['name'] = subject.name;
+      if (subject.givenName) claims['given_name'] = subject.givenName;
+      if (subject.familyName) claims['family_name'] = subject.familyName;
+    }
     return claims;
   }
 }

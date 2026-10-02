@@ -50,17 +50,28 @@ paths:
                 properties:
                   keys:
                     type: array
+                    description: The `next`, `active` and `retiring` key of each algorithm.
                     items:
-                      type: object
-                      required: [kty, crv, x, y, kid, alg, use]
-                      properties:
-                        kty: { const: EC }
-                        crv: { const: P-256 }
-                        x: { type: string }
-                        y: { type: string }
-                        kid: { type: string }
-                        alg: { const: ES256 }
-                        use: { const: sig }
+                      oneOf:
+                        - type: object
+                          required: [kty, crv, x, y, kid, alg, use]
+                          properties:
+                            kty: { const: EC }
+                            crv: { const: P-256 }
+                            x: { type: string }
+                            y: { type: string }
+                            kid: { type: string }
+                            alg: { const: ES256 }
+                            use: { const: sig }
+                        - type: object
+                          required: [kty, n, e, kid, alg, use]
+                          properties:
+                            kty: { const: RSA }
+                            n: { type: string, description: 2048-bit modulus. }
+                            e: { type: string }
+                            kid: { type: string }
+                            alg: { const: RS256 }
+                            use: { const: sig }
   /oauth/authorize:
     get:
       summary: Authorization endpoint (browser)
@@ -68,10 +79,10 @@ paths:
         - { name: response_type, in: query, required: true, schema: { const: code } }
         - { name: client_id, in: query, required: true, schema: { type: string } }
         - { name: redirect_uri, in: query, required: true, description: Exact match with a registered URI (native loopback may vary the port)., schema: { type: string, format: uri } }
-        - { name: scope, in: query, required: true, description: Must include `openid`., schema: { type: string, example: openid email profile offline_access } }
+        - { name: scope, in: query, required: true, description: 'Must include `openid`. Scope values that are unsupported or not allowed for the client are ignored (OIDC Core §3.1.2.1); the token response lists what was granted.', schema: { type: string, example: openid email profile offline_access } }
         - { name: state, in: query, required: true, schema: { type: string } }
-        - { name: nonce, in: query, required: true, schema: { type: string } }
-        - { name: code_challenge, in: query, required: true, schema: { type: string } }
+        - { name: nonce, in: query, required: true, description: 'Required (optional only for conformance-test clients, see docs/conformance).', schema: { type: string } }
+        - { name: code_challenge, in: query, required: true, description: 'PKCE S256, required (optional only for conformance-test clients).', schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
         - { name: response_mode, in: query, schema: { const: query } }
         - { name: prompt, in: query, schema: { type: string, enum: [none, login, consent] } }
@@ -110,7 +121,9 @@ paths:
       summary: Token endpoint
       description: |
         Confidential clients authenticate with `client_secret_basic`; native
-        clients send `client_id` (method `none`). `client_secret_post` is refused.
+        clients send `client_id` (method `none`). `client_secret_post` is refused,
+        except from the conformance-test clients of `OIDC_CONFORMANCE_CLIENT_IDS`
+        (never set in production; discovery then also lists it).
         Rate-limited per IP and per client.
       security: [{ clientBasic: [] }, {}]
       requestBody:
@@ -168,7 +181,16 @@ paths:
         '403': { $ref: '#/components/responses/BearerError' }
     post:
       summary: UserInfo (POST)
-      security: [{ bearer: [] }]
+      description: The access token goes in the `Authorization` header or, per RFC 6750 §2.2, in a form-encoded `access_token` body parameter. Sending both is `invalid_request`.
+      security: [{ bearer: [] }, {}]
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                access_token: { type: string }
       responses:
         '200': { $ref: '#/components/responses/UserInfo' }
         '401': { $ref: '#/components/responses/BearerError' }
@@ -301,7 +323,7 @@ components:
         response_modes_supported: { type: array, items: { const: query } }
         grant_types_supported: { type: array, items: { type: string, enum: [authorization_code, refresh_token] } }
         subject_types_supported: { type: array, items: { const: public } }
-        id_token_signing_alg_values_supported: { type: array, items: { const: ES256 } }
+        id_token_signing_alg_values_supported: { type: array, items: { type: string, enum: [ES256, RS256] }, description: 'Per client: `id_token_signed_response_alg` (ES256 by default).' }
         token_endpoint_auth_methods_supported: { type: array, items: { type: string } }
         code_challenge_methods_supported: { type: array, items: { const: S256 } }
         scopes_supported: { type: array, items: { type: string } }
@@ -356,3 +378,5 @@ components:
               email: { type: string, format: email, description: '`email` scope.' }
               email_verified: { type: boolean, description: '`email` scope.' }
               name: { type: string, description: '`profile` scope.' }
+              given_name: { type: string, description: '`profile` scope, when set.' }
+              family_name: { type: string, description: '`profile` scope, when set.' }

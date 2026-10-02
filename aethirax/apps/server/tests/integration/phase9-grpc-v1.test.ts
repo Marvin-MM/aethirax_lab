@@ -170,7 +170,7 @@ describe('TokenService', () => {
     // A real access token issued to appA.
     const { userId } = await h.createVerifiedUser('grpc-introspect');
     const grant = await grantFor(userId, appA);
-    const { token } = await h.container.oidc.tokenIssuer.accessToken(appA, { userId, email: 'x', emailVerified: true, name: 'x' }, { grantId: grant.id, sid: grant.ssoSessionHandle, acr: 'urn:aethirax:acr:aal1', amr: ['pwd'], authTime: new Date(), scopes: ['openid'] }, null, new Date());
+    const { token } = await h.container.oidc.tokenIssuer.accessToken(appA, { userId, email: 'x', emailVerified: true, name: 'x', givenName: 'x', familyName: '' }, { grantId: grant.id, sid: grant.ssoSessionHandle, acr: 'urn:aethirax:acr:aal1', amr: ['pwd'], authTime: new Date(), scopes: ['openid'] }, null, new Date());
     const own = await call<Record<string, unknown>>(tokens, 'Introspect', { token }, 'svc-full');
     expect(own).toMatchObject({ active: true, sub: userId, client_id: appA.clientId, token_type: 'Bearer' });
     const foreign = await call<{ active: boolean }>(tokens, 'Introspect', { token }, 'svc-b');

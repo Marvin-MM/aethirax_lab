@@ -233,7 +233,7 @@ paths:
                       type: object
                       properties:
                         kid: { type: string }
-                        alg: { const: ES256 }
+                        alg: { type: string, enum: [ES256, RS256] }
                         status: { type: string, enum: [next, active, retiring, retired] }
                         created_at: { type: string, format: date-time }
                         activated_at: { type: [string, 'null'], format: date-time }
@@ -241,22 +241,22 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /signing-keys/stage:
     post:
-      summary: Generate and publish a `next` key
+      summary: Generate and publish a `next` key for every signing algorithm (ES256, RS256)
       parameters: [{ $ref: '#/components/parameters/Csrf' }]
       responses:
-        '200': { description: Staged, content: { application/json: { schema: { type: object, properties: { kid: { type: string } } } } } }
+        '200': { description: Staged, content: { application/json: { schema: { type: object, properties: { kids: { type: array, items: { type: string } } } } } } }
         default: { $ref: '#/components/responses/Error' }
   /signing-keys/promote:
     post:
-      summary: Promote `next` to `active`; the old key becomes `retiring` (destructive)
+      summary: Promote the `next` keys to `active`; the old key of each algorithm becomes `retiring` (destructive)
       description: Wait at least `JWKS_CACHE_MAX_AGE` after staging.
       parameters: [{ $ref: '#/components/parameters/Csrf' }]
       responses:
-        '200': { description: Promoted, content: { application/json: { schema: { type: object, properties: { kid: { type: string } } } } } }
+        '200': { description: Promoted, content: { application/json: { schema: { type: object, properties: { kids: { type: array, items: { type: string } } } } } } }
         default: { $ref: '#/components/responses/Error' }
   /signing-keys/emergency-rotate:
     post:
-      summary: Key compromise. Retire every published key, activate a new one and revoke every grant (destructive).
+      summary: Key compromise. Retire every published key, activate a new one per algorithm and revoke every grant (destructive).
       parameters: [{ $ref: '#/components/parameters/Csrf' }]
       responses:
         '200':
@@ -266,7 +266,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  new_kid: { type: string }
+                  new_kids: { type: array, items: { type: string } }
                   retired: { type: array, items: { type: string } }
                   revoked_grants: { type: integer }
         default: { $ref: '#/components/responses/Error' }
@@ -507,6 +507,7 @@ components:
         access_token_ttl_seconds: { type: integer, minimum: 300, maximum: 3600 }
         backchannel_logout_uri: { type: [string, 'null'], format: uri }
         default_acr: { type: [string, 'null'] }
+        id_token_signed_response_alg: { type: string, enum: [ES256, RS256], description: 'JWS algorithm of ID and logout tokens (default ES256).' }
     Client:
       type: object
       properties:
@@ -525,6 +526,7 @@ components:
         refresh_absolute_ttl_seconds: { type: integer }
         backchannel_logout_uri: { type: [string, 'null'] }
         default_acr: { type: [string, 'null'] }
+        id_token_signed_response_alg: { type: string, enum: [ES256, RS256] }
         branding: { oneOf: [{ $ref: '#/components/schemas/Branding' }, { type: 'null' }] }
     Webhook:
       type: object

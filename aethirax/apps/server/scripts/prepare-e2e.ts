@@ -88,8 +88,41 @@ const { client: mock, clientSecret } = await container.oidc.registration.registe
   branding: { display_name: 'Mock Shop', primary_color: '#0f766e' },
 });
 
+// OpenID conformance run (docs/conformance): static clients for the suite's
+// callback, listed in OIDC_CONFORMANCE_CLIENT_IDS, and a test user. Client 1
+// takes RS256 ID tokens (mandatory to implement), client 2 the ES256 default;
+// the third authenticates with client_secret_post.
+const conformanceRedirect = process.env['CONFORMANCE_REDIRECT_URI'];
+const conformance: { clients: { clientId: string; clientSecret: string }[]; user: { email: string; password: string } } | null = conformanceRedirect
+  ? { clients: [], user: { email: 'conformance@op.aethirax.test', password: process.env['CONFORMANCE_USER_PASSWORD'] ?? 'conformance test passphrase 2026' } }
+  : null;
+if (conformance && conformanceRedirect) {
+  const fixtures = [
+    { clientId: 'aethirax-conformance-1', idTokenSignedResponseAlg: 'RS256' },
+    { clientId: 'aethirax-conformance-2', idTokenSignedResponseAlg: 'ES256' },
+    { clientId: 'aethirax-conformance-post', idTokenSignedResponseAlg: 'ES256' },
+  ] as const;
+  for (const { clientId, idTokenSignedResponseAlg } of fixtures) {
+    const { client: registered, clientSecret: secret } = await container.oidc.registration.register({
+      clientId,
+      name: `OpenID conformance (${clientId})`,
+      type: 'confidential_web',
+      redirectUris: [conformanceRedirect, `${conformanceRedirect}?dummy1=lorem&dummy2=ipsum`],
+      allowedScopes: ['openid', 'profile', 'email', 'offline_access'],
+      idTokenSignedResponseAlg,
+    });
+    conformance.clients.push({ clientId: registered.clientId, clientSecret: secret! });
+  }
+  const { Argon2PasswordHasher } = await import('../src/adapters/outbound/security/argon2.hashers.js');
+  const hasher = new Argon2PasswordHasher({ memoryCost: env.ARGON2_MEMORY_COST, timeCost: env.ARGON2_TIME_COST, parallelism: env.ARGON2_PARALLELISM });
+  const userId = crypto.randomUUID();
+  await container.userRepo.create({ id: userId, email: conformance.user.email, passwordHash: await hasher.hash(conformance.user.password), firstName: 'Conformance', lastName: 'Tester', emailVerified: true });
+  const docs = await container.legalService.current();
+  await container.legalService.accept(userId, docs.map((d) => d.id), { ipAddress: '127.0.0.1', userAgent: 'prepare-e2e' });
+}
+
 mkdirSync(dirname(stateFile), { recursive: true });
-writeFileSync(stateFile, JSON.stringify({ clientId: mock.clientId, clientSecret, issuer: env.PUBLIC_ORIGIN, accountApi: env.ACCOUNT_API_RESOURCE }, null, 2), { mode: 0o600 });
+writeFileSync(stateFile, JSON.stringify({ clientId: mock.clientId, clientSecret, issuer: env.PUBLIC_ORIGIN, accountApi: env.ACCOUNT_API_RESOURCE, conformance }, null, 2), { mode: 0o600 });
 
 await disconnectRedis();
 await disconnectPrisma();

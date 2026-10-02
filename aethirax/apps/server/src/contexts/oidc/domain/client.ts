@@ -6,6 +6,7 @@
  * port. Private-use URI schemes are accepted only in reverse-domain form.
  */
 import { z } from 'zod';
+import type { SigningAlg } from './signing-alg.js';
 
 export type OAuthClientType = 'confidential_web' | 'native';
 
@@ -16,6 +17,8 @@ export interface OAuthClient {
   type: OAuthClientType;
   status: 'active' | 'disabled';
   tokenEndpointAuthMethod: 'client_secret_basic' | 'none';
+  /** JWS algorithm of this client's ID and logout tokens (OIDC Registration `id_token_signed_response_alg`). */
+  idTokenSignedResponseAlg: SigningAlg;
   allowedScopes: string[];
   allowedResources: string[];
   accessTokenAudience: string | null;

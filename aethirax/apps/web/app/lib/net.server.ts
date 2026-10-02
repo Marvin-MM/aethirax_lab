@@ -40,3 +40,13 @@ export function clientIp(peer: string | null, forwardedFor: string | null, proxi
   }
   return chain[0] ?? direct;
 }
+
+/**
+ * The request as the browser addressed it. A TLS-terminating proxy forwards
+ * plain HTTP, but the app — and React Router's Origin check on actions, which
+ * compares the Origin header with `request.url` — must see the public URL.
+ */
+export function asPublicRequest(request: Request, publicOrigin: string): Request {
+  const url = new URL(request.url);
+  return new Request(new URL(`${url.pathname}${url.search}`, publicOrigin), request);
+}

@@ -42,6 +42,8 @@ export type AuthorizeOutcome =
 export interface AuthorizationConfig {
   issuer: string;
   accountApiResource: string | null;
+  /** OIDC_CONFORMANCE_CLIENT_IDS (never in production). */
+  relaxedClientIds?: readonly string[];
   codeTtlSeconds: number;
   interactionTtlSeconds: number;
   /** Hosted UI route for an interaction, e.g. `${PUBLIC_ORIGIN}/login?interaction=…`. */
@@ -75,7 +77,7 @@ export class AuthorizationService {
   async authorize(params: URLSearchParams, browser: RequestContext): Promise<AuthorizeOutcome> {
     const clientId = params.get('client_id');
     const client = clientId ? await this.deps.clients.findByClientId(clientId) : null;
-    const validation = validateAuthorizationRequest(params, client, { accountApiResource: this.deps.config.accountApiResource });
+    const validation = validateAuthorizationRequest(params, client, { accountApiResource: this.deps.config.accountApiResource, relaxedClientIds: this.deps.config.relaxedClientIds ?? [] });
     if (!validation.ok) {
       const failure = validation.failure;
       if (failure.kind === 'page') return { kind: 'error_page', error: failure.error, description: failure.description };

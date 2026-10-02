@@ -58,6 +58,6 @@ To verify a delivery:
 
 When a grant for your app is revoked, Aethirax POSTs an OIDC Back-Channel Logout Token to your registered `backchannel_logout_uri`. Grants are revoked on sign-out, sign-out everywhere, session revocation from any product, refresh-token reuse, "this wasn't me", account deletion, and administrator action.
 
-The request is `Content-Type: application/x-www-form-urlencoded` with a single field, `logout_token=<JWT>`. The JWT has header `typ: logout+jwt` and is signed with ES256 by a key in `/jwks.json`. Its claims are `iss`, `aud` (your `client_id`), `iat`, `exp`, `jti`, `sub`, `sid` and `events`, where `events` contains `http://schemas.openid.net/event/backchannel-logout`. There is no `nonce`.
+The request is `Content-Type: application/x-www-form-urlencoded` with a single field, `logout_token=<JWT>`. The JWT has header `typ: logout+jwt` and is signed by a key in `/jwks.json` with the client's `id_token_signed_response_alg` (ES256 by default, or RS256). Its claims are `iss`, `aud` (your `client_id`), `iat`, `exp`, `jti`, `sub`, `sid` and `events`, where `events` contains `http://schemas.openid.net/event/backchannel-logout`. There is no `nonce`.
 
 End every local session whose `sid` (or, without a `sid`, whose `sub`) matches the token, then respond `200`. Deliveries follow the same retry and dead-letter policy as webhooks. A failed delivery never blocks the revocation: the grant and its refresh tokens are already revoked when the request is sent.

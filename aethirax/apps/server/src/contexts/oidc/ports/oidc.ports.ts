@@ -33,7 +33,7 @@ export interface IClientRepository {
 export type ClientPatch = Partial<Pick<OAuthClient,
   'name' | 'branding' | 'allowedScopes' | 'allowedResources' | 'accessTokenAudience' | 'accessTokenTtlSeconds'
   | 'refreshIdleTtlSeconds' | 'refreshAbsoluteTtlSeconds' | 'defaultAcr' | 'backchannelLogoutUri'
-  | 'redirectUris' | 'postLogoutRedirectUris' | 'returnUrls'>>;
+  | 'redirectUris' | 'postLogoutRedirectUris' | 'returnUrls' | 'idTokenSignedResponseAlg'>>;
 
 // ---------------------------------------------------------------------------
 // Grants and refresh tokens
@@ -135,8 +135,9 @@ export interface AuthorizationCodeData {
   userId: string;
   clientId: string;
   redirectUri: string;
-  codeChallenge: string;
-  nonce: string;
+  /** Null only for conformance-test clients that sent no PKCE. */
+  codeChallenge: string | null;
+  nonce: string | null;
   sid: string;
   acr: Acr;
   amr: AmrValue[];
@@ -177,9 +178,12 @@ export interface IRefreshGraceCache {
 // ---------------------------------------------------------------------------
 export type SigningKeyStatus = 'next' | 'active' | 'retiring' | 'retired';
 
+export { SIGNING_ALGS, isSigningAlg, type SigningAlg } from '../domain/signing-alg.js';
+import type { SigningAlg } from '../domain/signing-alg.js';
+
 export interface SigningKeyRecord {
   kid: string;
-  alg: 'ES256';
+  alg: SigningAlg;
   publicJwk: Record<string, unknown>;
   privateKeyEncrypted: string;
   kekKid: string;
@@ -205,9 +209,10 @@ export interface IKeyEncryption {
 
 /** Token signing (§8.9) as a port: a KMS/HSM adapter can replace local keys without touching use cases. */
 export interface ITokenSigner {
-  sign(claims: Record<string, unknown>, typ: string): Promise<string>;
+  /** Signs with the active key of `alg` (default ES256). */
+  sign(claims: Record<string, unknown>, typ: string, alg?: SigningAlg): Promise<string>;
   /** Public keys to publish: `next`, `active` and `retiring`. */
   publicJwks(): Promise<{ keys: Record<string, unknown>[] }>;
-  /** Verifies a JWT this provider issued (any published key). */
-  verify(token: string, options: { typ?: string; audience?: string; clockToleranceSeconds?: number; allowExpired?: boolean }): Promise<Record<string, unknown>>;
+  /** Verifies a JWT this provider issued (any published key of the accepted algorithms; default all). */
+  verify(token: string, options: { typ?: string; audience?: string; clockToleranceSeconds?: number; allowExpired?: boolean; algorithms?: readonly SigningAlg[] }): Promise<Record<string, unknown>>;
 }

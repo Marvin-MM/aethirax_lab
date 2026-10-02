@@ -2,10 +2,12 @@
  * Client authentication at /oauth/token, /oauth/introspect and /oauth/revoke
  * (§8.8, RFC 6749 §2.3).
  *
- * - Confidential clients: `client_secret_basic` ONLY (client_secret_post is
- *   not supported and is rejected). The presented secret is HMAC-hashed with
- *   the client-secret key (by kid) and compared in constant time against up
- *   to two active secrets (rotation).
+ * - Confidential clients: `client_secret_basic`. The presented secret is
+ *   HMAC-hashed with the client-secret key (by kid) and compared in constant
+ *   time against up to two active secrets (rotation). `client_secret_post` is
+ *   rejected, except for the OpenID conformance clients listed in
+ *   OIDC_CONFORMANCE_CLIENT_IDS (refused in production), and never together
+ *   with Basic credentials.
  * - Native (public) clients: `none` — client_id in the body, no secret.
  * - `private_key_jwt` is phase 2; the method field stays extensible.
  */
@@ -67,14 +69,19 @@ export class ClientAuthenticator {
   constructor(
     private readonly clients: IClientRepository,
     private readonly secretKey: KeyLike,
+    /** OIDC_CONFORMANCE_CLIENT_IDS: these clients may also use client_secret_post (never in production). */
+    private readonly relaxedClientIds: readonly string[] = [],
   ) {}
 
   async authenticate(authorization: string | null, form: URLSearchParams, now: Date = new Date()): Promise<OAuthClient> {
-    if (form.has('client_secret') || form.has('client_assertion')) {
-      throw invalidClient('Unsupported client authentication method.');
-    }
+    if (form.has('client_assertion')) throw invalidClient('Unsupported client authentication method.');
     const basic = parseBasic(authorization);
     if (authorization && !basic) throw invalidClient();
+    // client_secret_post is refused, except for conformance-test clients.
+    const postedSecret = form.get('client_secret');
+    if (postedSecret !== null && (basic || !this.relaxedClientIds.includes(form.get('client_id') ?? ''))) {
+      throw invalidClient('Unsupported client authentication method.');
+    }
 
     const clientId = basic?.clientId ?? form.get('client_id');
     if (!clientId) throw invalidClient();
@@ -84,16 +91,17 @@ export class ClientAuthenticator {
     if (!client || client.status !== 'active') throw invalidClient();
 
     if (client.tokenEndpointAuthMethod === 'none') {
-      if (basic) throw invalidClient('This client must not authenticate with a secret.');
+      if (basic || postedSecret !== null) throw invalidClient('This client must not authenticate with a secret.');
       return client;
     }
 
-    if (!basic) throw invalidClient('client_secret_basic authentication is required.');
+    const presented = basic?.secret ?? postedSecret;
+    if (presented === null) throw invalidClient('client_secret_basic authentication is required.');
     const secrets = await this.clients.activeSecrets(client.id, now);
     // Verify against every active secret so timing does not reveal which matched.
     let ok = false;
     for (const stored of secrets) {
-      if (verifyClientSecret(basic.secret, stored, this.secretKey)) ok = true;
+      if (verifyClientSecret(presented, stored, this.secretKey)) ok = true;
     }
     if (!ok) throw invalidClient();
     return client;

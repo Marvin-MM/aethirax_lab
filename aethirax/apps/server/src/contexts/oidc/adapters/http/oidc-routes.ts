@@ -6,7 +6,7 @@
  *   GET  /jwks.json                              public keys (Cache-Control)
  *   GET|POST /oauth/authorize                    authorization endpoint
  *   POST /oauth/token                            token endpoint
- *   GET|POST /oauth/userinfo                     userinfo
+ *   GET|POST /oauth/userinfo                     userinfo (header or RFC 6750 form body)
  *   POST /oauth/introspect                       RFC 7662 (client auth)
  *   POST /oauth/revoke                           RFC 7009 (client auth)
  *   GET|POST /oauth/end_session                  RP-initiated logout
@@ -24,6 +24,7 @@ import type { LogoutService } from '../../application/logout.service.js';
 import type { ClientAuthenticator } from '../../application/client-authenticator.js';
 import { OAuthError } from '../../application/client-authenticator.js';
 import type { ITokenSigner } from '../../ports/oidc.ports.js';
+import { SIGNING_ALGS } from '../../ports/oidc.ports.js';
 import { SUPPORTED_SCOPES } from '../../domain/scopes.js';
 import { ACR_AAL1, ACR_AAL2 } from '../../../credential/domain/assurance.js';
 import type { SessionCookies } from '../../../session/adapters/http/session-cookies.js';
@@ -53,6 +54,8 @@ export interface OidcRoutesDeps {
   limits: { tokenPerIp: number; tokenPerClient: number; introspectPerClient: number };
   /** Kill switch `client:<id>` (§14.5). */
   features?: IFeatureGate;
+  /** OIDC_CONFORMANCE_CLIENT_IDS is set (never in production): also advertise client_secret_post. */
+  conformanceMode?: boolean;
 }
 
 type Set = { headers: Record<string, unknown>; status?: number | string; redirect?: string };
@@ -62,7 +65,10 @@ type Ctx = { request: Request; set: Set; server: any };
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 const MAX_FORM_BYTES = 16 * 1024;
 
-export function discoveryDocument(issuer: string): Record<string, unknown> {
+export function discoveryDocument(issuer: string, options: { conformanceMode?: boolean } = {}): Record<string, unknown> {
+  // client_secret_post is accepted only from conformance-test clients, so it is
+  // advertised only while conformance mode is configured (refused in production).
+  const tokenAuthMethods = options.conformanceMode ? ['client_secret_basic', 'client_secret_post', 'none'] : ['client_secret_basic', 'none'];
   return {
     issuer,
     authorization_endpoint: `${issuer}/oauth/authorize`,
@@ -76,13 +82,13 @@ export function discoveryDocument(issuer: string): Record<string, unknown> {
     response_modes_supported: ['query'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     subject_types_supported: ['public'],
-    id_token_signing_alg_values_supported: ['ES256'],
-    token_endpoint_auth_methods_supported: ['client_secret_basic', 'none'],
+    id_token_signing_alg_values_supported: [...SIGNING_ALGS],
+    token_endpoint_auth_methods_supported: tokenAuthMethods,
     revocation_endpoint_auth_methods_supported: ['client_secret_basic', 'none'],
     introspection_endpoint_auth_methods_supported: ['client_secret_basic'],
     code_challenge_methods_supported: ['S256'],
     scopes_supported: [...SUPPORTED_SCOPES],
-    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'auth_time', 'nonce', 'acr', 'amr', 'sid', 'email', 'email_verified', 'name'],
+    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'auth_time', 'nonce', 'acr', 'amr', 'sid', 'email', 'email_verified', 'name', 'given_name', 'family_name'],
     acr_values_supported: [ACR_AAL1, ACR_AAL2],
     prompt_values_supported: ['none', 'login', 'consent'],
     claims_parameter_supported: false,
@@ -231,11 +237,11 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
   return new Elysia({ name: 'oidc-routes' })
     .get('/.well-known/openid-configuration', ({ set }) => {
       set.headers['Cache-Control'] = 'public, max-age=3600';
-      return discoveryDocument(deps.issuer);
+      return discoveryDocument(deps.issuer, { conformanceMode: deps.conformanceMode ?? false });
     })
     .get('/.well-known/oauth-authorization-server', ({ set }) => {
       set.headers['Cache-Control'] = 'public, max-age=3600';
-      return discoveryDocument(deps.issuer);
+      return discoveryDocument(deps.issuer, { conformanceMode: deps.conformanceMode ?? false });
     })
     .get('/jwks.json', async ({ set }) => {
       set.headers['Cache-Control'] = `public, max-age=${deps.jwksMaxAgeSeconds}`;
@@ -265,7 +271,18 @@ export function createOidcRoutes(deps: OidcRoutesDeps) {
     })
     .post('/oauth/userinfo', async ({ request }) => {
       try {
-        return json(await deps.queries.userinfo(request.headers.get('authorization')));
+        // RFC 6750 §2.2: the token may instead be sent as a form-encoded body
+        // parameter (never in the query, and never in both places).
+        let authorization = request.headers.get('authorization');
+        const type = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+        if (type === FORM_CONTENT_TYPE) {
+          const bodyToken = (await readForm(request)).get('access_token');
+          if (bodyToken !== null) {
+            if (authorization) throw new OAuthError('invalid_request', 'Send the access token in one place only.', 400);
+            authorization = `Bearer ${bodyToken}`;
+          }
+        }
+        return json(await deps.queries.userinfo(authorization));
       } catch (err) {
         return oauthErrorResponse(err);
       }

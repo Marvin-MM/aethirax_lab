@@ -1,0 +1,32 @@
+# OpenID conformance run only: the OP over TLS (the suite requires https
+# endpoints) with a certificate from Caddy's local CA. The suite does not
+# validate the OP's certificate. Routing is identical to infra/proxy/Caddyfile.
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+{$SITE_ADDRESS} {
+	tls internal
+
+	@health path /health /health/*
+	handle @health {
+		respond 404
+	}
+
+	@server path /oauth/* /.well-known/* /jwks.json /api/*
+	handle @server {
+		reverse_proxy {$SERVER_UPSTREAM} {
+			header_up -X-Aethirax-Client-Ip
+			header_up -X-Aethirax-User-Agent
+		}
+	}
+
+	handle {
+		reverse_proxy {$WEB_UPSTREAM} {
+			header_up -X-Aethirax-Client-Ip
+			header_up -X-Aethirax-User-Agent
+		}
+	}
+}

@@ -95,7 +95,7 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | `@aethirax/proto` with legacy + v1 protos | present | `packages/proto` (`auth.proto`, `aethirax/identity/v1/*`) |
 | `@aethirax/contracts` (types/Zod only) | present | `packages/contracts` (error codes, Interaction API schemas) |
 | `infra/docker` compose (server, postgres, redis, migrate job) | present | `infra/docker/docker-compose.yml` |
-| `infra/proxy`, `apps/web` | deferred to Phase 12 (frontend stage, after the backend gate) | — |
+| `infra/proxy`, `apps/web` | present | Caddy (`infra/proxy/Caddyfile`), hosted UI (`apps/web`), mock product and mail sink (`apps/mock-client`, test fixture) |
 | Bounded contexts under `src/contexts/*` | present | 12 contexts; layering enforced by `import/no-restricted-paths` with the TypeScript resolver; pre-context code moves when substantially changed (D13) |
 
 ### 2.1 Phase 1: prior remediation baseline (§5)
@@ -154,11 +154,11 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | Authorize: code + query only, PKCE S256 required, state + nonce required, prompt none/login, max_age, acr_values, login_hint, ui_locales, id_token_hint, resource; error page (never a redirect) for unknown client / redirect URI; `iss` response parameter (RFC 9207) | present | `domain/authorization-request.ts`, `application/authorization.service.ts`, `adapters/http/error-page.ts` |
 | Implicit first-party grant (no consent screen); "new app authorized" notification on the first grant for a client | present | `AuthorizationService.issueCode` |
 | Codes: 256-bit, hashed in Redis, 60 s, GETDEL single use, bound to client/redirect/PKCE/nonce/sid/acr/amr/auth_time/scopes/resource; replay revokes the grant | present | `adapters/persistence/redis-oidc.stores.ts`, `application/token.service.ts` |
-| Access tokens RFC 9068 `at+jwt` (ES256, one audience, no tenant claim, ≥5 min); ID tokens with sid/acr/amr/auth_time/nonce/at_hash + scope claims | present | `application/token-issuer.ts` |
+| Access tokens RFC 9068 `at+jwt` (ES256, one audience, no tenant claim, ≥5 min); ID tokens with sid/acr/amr/auth_time/nonce/at_hash + scope claims, signed with the client's `id_token_signed_response_alg` (ES256 default; RS256, mandatory to implement per OIDC Core §15.1) | present | `application/token-issuer.ts`, migration `20261002000000_p13_id_token_signing_alg` |
 | Refresh: rotation under `FOR UPDATE`, 10 s grace window replays the already-issued successor (encrypted cache), reuse → family + grant revoked, critical audit, user notified, back-channel logout; user status re-checked; lifetimes per client type | present | `PrismaRefreshTokenRepository.rotate`, `TokenService.refresh` |
-| Client auth `client_secret_basic` (constant time) or `none`; `client_secret_post`/assertions rejected | present | `application/client-authenticator.ts` |
-| Userinfo; introspection (owner/audience only; denylist, grant and user status); revocation (refresh → family, access → `jti` denylist) | present | `application/token-query.service.ts` |
-| Signing keys: next → active → retiring → retired, encrypted at rest (KMS-ready port), advisory-locked bootstrap, emergency rotation, retirement job | present | `application/signing-key.service.ts`, `adapters/security/local-key-encryption.ts`, `main.ts` |
+| Client auth `client_secret_basic` (constant time) or `none`; `client_secret_post`/assertions rejected (post only for conformance-test clients, R23) | present | `application/client-authenticator.ts` |
+| Userinfo (GET/POST; header or RFC 6750 form-body token); introspection (owner/audience only; denylist, grant and user status); revocation (refresh → family, access → `jti` denylist) | present | `application/token-query.service.ts`, `adapters/http/oidc-routes.ts` |
+| Signing keys: next → active → retiring → retired per algorithm (ES256, RS256), encrypted at rest (KMS-ready port), advisory-locked bootstrap, emergency rotation, retirement job | present | `application/signing-key.service.ts`, `adapters/security/local-key-encryption.ts`, `main.ts` |
 | Step-up via `acr_values`/`max_age`: AAL1 session stepped up in place (same `sid`, secret rotated); no factor → `unmet_authentication_requirements` | present | `SignInFlow.reauthenticateExisting`, `SessionService.reauthenticate` |
 | RP-initiated logout: exact post-logout match, `id_token_hint` proof or hosted confirmation, initiating-client vs all-apps revocation | present | `application/logout.service.ts`, Interaction API `POST /interactions/:id/logout` |
 | Back-channel logout token (`logout+jwt`, no nonce) enqueued in the outbox, encrypted at rest | present (delivery worker: Phase 8) | `application/grant-revocation.service.ts` |
@@ -255,8 +255,43 @@ Authorization: shared secret (rotatable key ring), then mTLS CN allowlist, then 
 | OpenAPI for every public HTTP API | present | `docs/openapi/{oidc,account-api,admin-api,legacy}.yaml`; `phase11-openapi.test.ts` fails on any undocumented or phantom route |
 | Server README, including Path B's deliberate security trade-off | present | `apps/server/README.md` |
 
-### 2.12 Configuration (§20)
-Every server key in §20 is in the Zod schema (`infrastructure/config/env.ts`), `.env.example` and `.env.test`. Invalid values stop the boot, and production refuses `WEBHOOK_ALLOW_PRIVATE_TARGETS`. The web keys (`SERVER_INTERNAL_URL`, `TURNSTILE_SITE_KEY`, `DEFAULT_LOCALE`) belong to `apps/web` (Phase 12).
+### 2.12 Phase 12: hosted UI (§17)
+| Requirement | Status | Where |
+|---|---|---|
+| React Router v7 framework mode (SSR), TypeScript strict; runtime decision recorded | present | `apps/web`; ADR 0006 (Bun, React pinned to 19.2.x, Web Streams `entry.server`) |
+| Conform with the `@aethirax/contracts` schemas; Tailwind 4 static stylesheet; Radix-based primitives verified under the CSP | present | `app/lib/use-step-form.ts`, `app/app.css`, `app/components/ui/*`. Radix Slot and Label only: primitives that inject inline styles (Checkbox, Dialog) are replaced by native elements |
+| `@simplewebauthn/browser` (sign-in, autofill, second factor, step-up, registration) | present | `app/components/passkey.tsx` |
+| i18next with server-side locale negotiation (`ui_locales`, Accept-Language), every string externalised, English | present | `app/lib/i18n.ts`, `app/locales/en.ts`; a unit test fails on any missing key |
+| lucide-react; server-rendered QR (shown as an image, never injected HTML) | present | `routes/account/security.tsx` |
+| Turnstile only when the server requires a challenge (the only third-party script) | present | `components/turnstile.tsx`; CSP allows it only on those responses |
+| Interaction API on a private listener: internal secret, forwarded cookies, trusted client IP / UA, `Set-Cookie` relayed unchanged; the web app holds no secrets, tokens or credentials | present | `app/lib/api.server.ts`, `server.ts` (trusted-proxy XFF); unit test: no server code in the client bundle |
+| Interaction API covers every §17.3 flow, including social sign-in, account linking, password reset and the portal operations | present | `interaction-api.ts`, `account-portal-api.ts`; `phase12-backend.test.ts` |
+| CSP: per-request nonce, no unsafe-inline/eval, object-src/base-uri none, frame-ancestors none, form-action self, connect-src self (+ Turnstile), Trusted Types enforced; HSTS, nosniff, Referrer-Policy, Permissions-Policy (publickey-credentials self); Origin check on actions | present | `app/lib/security-headers.server.ts`, `server.ts`; E2E guard fails on any CSP or Trusted Types violation |
+| No secrets in client bundles; browser-visible configuration allowlisted | present | `publicConfig()`; ESLint forbids importing server code |
+| Routes of §17.5 (sign-in steps, recovery, security codes, logout, account portal with inline step-up and deep links) | present | `app/routes.ts` |
+| WCAG 2.2 AA: labels, error summaries linked to fields, visible focus, `autocomplete` tokens, single `one-time-code` input, paste allowed, reduced motion, focus on navigation | present | `components/ui/*`, `components/navigation-focus.tsx`; axe on every page in E2E |
+| Every page works without JavaScript (passkeys and Turnstile excepted, with clear alternatives) | present | E2E `no-js` project; Continue page for cross-origin exits after POST (CSP `form-action`) |
+| Client branding (name, logo from allowlisted HTTPS origins, colours with guaranteed AA contrast) | present | `app/lib/branding.ts` (nonce'd CSS variables) |
+| Generic, non-enumerating failure copy | present | `app/lib/errors.ts` |
+| Reverse proxy on one origin; Interaction API never routed; compose runs proxy, server, web, Postgres, Redis and the mock client | present | `infra/proxy/Caddyfile`, `infra/docker/docker-compose.yml` (smoke-tested end to end) |
+
+### 2.13 Phase 13: end-to-end verification and conformance (§18)
+| Requirement | Status | Where |
+|---|---|---|
+| Playwright through the proxy with the mock client: signup → verify → login → token → Account API sessions → revoke | present | `e2e/core.spec.ts` |
+| MFA enrolment and challenge; passkey registration and usernameless login (virtual authenticator); step-up via `acr_values` | present | `e2e/mfa.spec.ts`, `e2e/passkeys.spec.ts` |
+| RP-initiated logout; back-channel logout received by the mock client | present | `e2e/core.spec.ts` (logout token verified by the mock with `jose`, matched by `sid`) |
+| Path B with time travel; "this wasn't me"; deletion and restore; terms change | present | `e2e/lifecycle.spec.ts`, `e2e/terms.spec.ts` |
+| Core flows in JavaScript and no-JavaScript projects | present | `playwright.config.ts` (`chromium`, `no-js`) |
+| axe on every route, zero serious/critical violations | present | `expectAccessible` in every flow plus `e2e/a11y.spec.ts` |
+| OpenID Foundation conformance suite (Basic OP, Config OP) run locally; results recorded | present: 0 failures; 4 expected warnings, 4 expected skips, 4 screenshot reviews, each with its reason | `infra/conformance/run.sh` (fails on any unexpected finding), `docs/conformance/README.md`, `docs/conformance/results.json` |
+
+### 2.14 Configuration (§20)
+Every server key in §20 is in the Zod schema (`infrastructure/config/env.ts`), `.env.example` and `.env.test`. Invalid values stop the boot, and production refuses `WEBHOOK_ALLOW_PRIVATE_TARGETS` and `OIDC_CONFORMANCE_CLIENT_IDS`. Keys added after the backend gate:
+- `RESEND_API_URL` (https in production; the E2E mail sink overrides it)
+- `OIDC_CONFORMANCE_CLIENT_IDS` (conformance runs only, R23)
+
+The web keys (`PUBLIC_ORIGIN`, `SERVER_INTERNAL_URL`, `INTERNAL_API_SECRET`, `TURNSTILE_SITE_KEY`, `DEFAULT_LOCALE`, `LOGO_ORIGINS`, `TRUSTED_PROXY_CIDRS`) belong to `apps/web` and are validated by its own schema (`app/lib/config.server.ts`). Compose takes the shared Interaction API secret from `AETHIRAX_INTERNAL_API_SECRET`.
 
 ---
 
@@ -281,9 +316,11 @@ Every server key in §20 is in the Zod schema (`infrastructure/config/env.ts`), 
 | R15 | Medium | Legacy shared-domain cookie (`COOKIE_DOMAIN`) remains necessary for existing consumers | D11/§7.3 vs D12 | Keep for the legacy direct-auth API only (flagged, metered, deprecated); hosted flows use `__Host-` cookies |
 | R16 | Low | Pre-auth MFA token bound only to the user | §5 | **Fixed in Phase 1** |
 | R17 | Low | No notifications for password change/reset, new device, phone change | §10.5 | **Fixed in Phase 6** (full notification set with report codes; phone change stays on the legacy API) |
-| R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance suite (Basic/Config/RP-initiated/back-channel profiles) is a hard release gate in Phase 13 |
+| R18 | Medium | OIDC implemented on `jose` rather than a certified library | §8.1 | ADR 0005; OpenID conformance Basic OP and Config OP plans pass with 0 failures (`docs/conformance/`) and are a release gate. RP-initiated and back-channel logout are covered by integration and E2E tests; their OIDF plans need a test-only registration path (open) |
 | R20 | Low | Product events and back-channel rows are enqueued right after the state change rather than inside one database transaction (repositories are not unit-of-work aware) | §12.1 | **Fixed after the backend gate**: ambient unit of work; the change, its outbox rows and notices commit together, audit after commit |
 | R21 | Medium | `/oauth/token` p99 782 ms and legacy `ValidateSessionCookie` p99 182 ms on the developer workstation (targets 150 ms / 100 ms) | §14.8 | **Fixed after the backend gate**: single-statement rotation and a client-registration cache (`/oauth/token` p99 121 ms at 388/s); gRPC re-measured on an idle machine (29 ms). The staging re-run stays a release gate |
+| R22 | Low | React is pinned to 19.2.x: Bun 1.3.13 cannot load React 19.3's production server bundles | §17.1 | ADR 0006; re-test on every Bun or React upgrade; Node 22 LTS fallback verified |
+| R23 | Low | The OpenID conformance plans assume OIDC Core's optional PKCE and nonce and `client_secret_post`; the Aethirax profile requires PKCE and nonce and only `client_secret_basic` (§8.4) | §18 vs §8.4 | Conformance clients only, listed in `OIDC_CONFORMANCE_CLIENT_IDS` (refused in production; discovery advertises `client_secret_post` only while it is set); deviations recorded in `docs/conformance/` |
 | R19 | Low | If the grant cascade fails after a session was revoked (database outage), grants survive the session | §8.7 | Failure is logged and recorded as a critical audit event for follow-up; the grants still die on refresh-token reuse, user-status checks and explicit revocation |
 
 ---
@@ -314,6 +351,10 @@ The legacy direct-auth HTTP API stays enabled (`LEGACY_DIRECT_AUTH_API_ENABLED=t
 ## Change log
 | Date | Phase | Summary |
 |---|---|---|
+| 2026-10-02 | 13 | End-to-end suite (Playwright with and without JavaScript, virtual WebAuthn, axe, CSP/Trusted Types guard) wired into CI. OpenID conformance harness (`infra/conformance`): Basic OP and Config OP plans pass with 0 failures. Fixes the run surfaced: RS256 ID tokens (per-client `id_token_signed_response_alg`, one key lifecycle per algorithm; Admin API key endpoints now return `kids` / `new_kids`); userinfo accepts the RFC 6750 form-body token; `given_name` / `family_name` claims; unsupported scope values are ignored instead of rejected (OIDC Core §3.1.2.1); the web server rebuilds requests on `PUBLIC_ORIGIN` behind a TLS proxy. Conformance-only relaxations (R23). No legacy contract changes |
+| 2026-10-02 | 12 | Hosted UI (`apps/web`, ADR 0006): every §17.5 route, strict CSP with nonces and Trusted Types, no-JS forms with the Continue page, branding, i18n, WCAG 2.2 AA. Caddy proxy, mock client and mail sink, compose services for web, proxy, seed and mock client. Backend support (Phase 12a): social sign-in and account linking inside interactions, hosted password reset, account portal API. No legacy contract changes |
+| 2026-10-01 | R21 | Single-statement refresh rotation (client binding and user status checked in the statement) and a 10 s client-registration cache; `/oauth/token` p99 782 → 121 ms |
+| 2026-10-01 | R20 | Unit of work: a change, its outbox rows and its notices commit together; audit writes after commit; serialization-failure retries. OTP and recovery-code consumption moved from Serializable to row locks |
 | 2026-09-29 | W | Workspace repaired (proto path, Docker, compose, lockfile, Prisma client location), baseline migration, test isolation (`aethirax_test`, Redis db 15), leftovers removed |
 | 2026-09-29 | 0 | This report; legacy regression suite (53 tests: 40 HTTP, 13 gRPC) |
 | 2026-10-01 | 11 | Documentation: integration guide, ADRs 0001–0004, threat model, seven playbooks, operations, OpenAPI for OIDC / Account / Admin / legacy APIs (with a route drift test), server README. Data retention job for outbox, deliveries, refresh tokens, revoked grants, known devices, delivery events, closed recovery requests and reviewed reports. `phone_changed` security notification when a verified phone number is replaced. No legacy contract changes (the phone notice is an additional e-mail) |

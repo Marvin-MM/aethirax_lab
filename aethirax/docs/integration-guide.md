@@ -51,7 +51,7 @@ Clients are registered by Aethirax administrators. Send them:
 - **Return URLs** that Aethirax's hosted account pages may send users back to (section 7).
 - **Back-channel logout URI**, HTTPS (section 6).
 - **Webhook URL** and the event types you want (section 8).
-- **Scopes:** `openid` always, plus `profile`, `email`, `offline_access` (needed for refresh tokens), and Account API scopes if you need them.
+- **Scopes:** `openid` always, plus `profile`, `email`, `offline_access` (needed for refresh tokens), and Account API scopes if you need them. At authorization, scope values your client is not allowed (or that Aethirax does not offer) are ignored, not rejected (OIDC Core §3.1.2.1). Always read the granted `scope` in the token response.
 - **Resources:** the Account API identifier, if you will call the Account API.
 - **Branding:** display name, logo URL (HTTPS), primary and accent colours.
 - **Token lifetimes**, if the defaults don't fit:
@@ -111,7 +111,7 @@ Send the client secret **only** with HTTP Basic authentication. `client_secret_p
 ### 4.3 Validate the ID token
 
 Use a maintained JOSE/OIDC library. Check:
-- the signature (ES256) against the JWKS (section 4.7 explains caching);
+- the signature against the JWKS (section 4.7 explains caching), with `alg` equal to your client's registered `id_token_signed_response_alg`: ES256 by default, RS256 if your library cannot verify ES256 (ask for it at registration). Never accept `none` or an algorithm you did not register;
 - `iss` equals the issuer exactly;
 - `aud` equals your `client_id`;
 - `exp` is in the future and `iat` is not in the future, allowing ±60 s clock skew;
@@ -208,7 +208,7 @@ GET https://auth.example.com/oauth/end_session
 Implement an HTTPS endpoint (your registered `backchannel_logout_uri`) that accepts `POST application/x-www-form-urlencoded` with `logout_token=<JWT>`.
 
 Validate the logout token:
-- the signature against the JWKS, `alg` ES256, and header `typ` `logout+jwt`;
+- the signature against the JWKS, `alg` your registered `id_token_signed_response_alg` (ES256 by default), and header `typ` `logout+jwt`;
 - `iss` is the issuer and `aud` is your `client_id`;
 - `iat` is recent (within a few minutes);
 - `events` contains `http://schemas.openid.net/event/backchannel-logout`;
@@ -358,7 +358,7 @@ The legacy direct-auth HTTP endpoints (`/api/v1/auth/login` and friends) are beh
 | `invalid_request` | authorize, token, logout | A malformed or missing parameter (for example no `nonce`, PKCE not S256, a repeated parameter). | Fix the request. |
 | `invalid_client` | token, introspect, revoke | Client authentication failed or used a disallowed method. | Check the secret and Basic auth encoding (URL-encode the ID and secret first). |
 | `invalid_grant` | token | The code is expired, used, or for another redirect URI or verifier; or the refresh token is unknown, used, revoked or expired; or the user is locked out. | Sign the user out locally and start sign-in again. |
-| `invalid_scope` / `invalid_target` | authorize, token | The scope or resource is not allowed for your client (Account API scopes need `resource`). | Fix the scopes or ask for registration changes. |
+| `invalid_scope` / `invalid_target` | authorize, token | `openid` is missing, Account API scopes were requested without their `resource`, a refresh asked for more than the grant, or the resource is not allowed for your client. Other unknown or disallowed scope values are dropped silently at authorize. | Fix the scopes or ask for registration changes. |
 | `unsupported_response_type` / `unsupported_grant_type` | authorize, token | Only `code`, `authorization_code` and `refresh_token` are supported. | — |
 | `login_required` | authorize with `prompt=none` | No usable SSO session. | Start an interactive sign-in. |
 | `interaction_required` | authorize with `prompt=none` | The user must do something (second factor, terms, e-mail verification). | Start an interactive sign-in. |

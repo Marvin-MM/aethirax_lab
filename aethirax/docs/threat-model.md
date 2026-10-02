@@ -6,7 +6,7 @@ This is for security reviewers and the engineers who change Aethirax. It applies
 
 - **Credentials:** password hashes (Argon2id), TOTP secrets (AES-GCM), passkey public keys, recovery-code hashes.
 - **Session secrets:** 256-bit; only SHA-256 is stored.
-- **Tokens:** authorization codes (hashed, 60 s); refresh tokens (hashed); access and ID tokens (ES256 JWTs).
+- **Tokens:** authorization codes (hashed, 60 s); refresh tokens (hashed); access tokens (ES256 JWTs) and ID tokens (ES256, or RS256 per client).
 - **Keys:** signing keys (encrypted under a KEK); client-secret, report-code and OTP HMAC keys; the internal API secret; webhook signing secrets (encrypted).
 - **Personal data:** e-mail, name, IP addresses and device data.
 - **The audit trail:** tamper-evident hash chain.
@@ -28,7 +28,9 @@ Products' servers ──(3)── token / introspection / Account API / back-cha
 | S | Session fixation | 256-bit secrets generated server-side. The secret rotates on sign-in, step-up and sensitive changes. `__Host-` prefix, so no `Domain` and no injection from subdomains. | — |
 | T | CSRF on hosted forms | Per-interaction CSRF token, SameSite=Lax (ADR 0004), Origin checks, and the interaction bound to the browser by the `__Host-aethirax_interaction` cookie hash. | — |
 | T | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY`. | — |
-| I | XSS stealing secrets | Session, admin and interaction cookies are `HttpOnly`. Strict CSP with nonces and Trusted Types (Phase 12). No tokens in the browser. | Depends on the web app's CSP discipline. |
+| I | XSS stealing secrets | Session, admin and interaction cookies are `HttpOnly`. No tokens in the browser. Strict CSP on every page: a per-request nonce with `strict-dynamic`, no inline handlers, `require-trusted-types-for 'script'` with a single `aethirax` policy, `object-src 'none'`, `base-uri 'none'`. The end-to-end suite fails on any CSP or Trusted Types violation. | A third-party script the server enables (Turnstile) runs with the page's privileges; it is loaded only when the server asks for a challenge. |
+| T | Form posts to another origin, open redirects | `form-action 'self'`. Every redirect that leaves the origin after a POST goes through a Continue page whose target comes from the server (a registered redirect URI or return URL), never from a query parameter. | — |
+| T | Request smuggled past the router's Origin check behind the TLS proxy | The web server rebuilds each request on `PUBLIC_ORIGIN` before React Router's action Origin check, and trusts `X-Forwarded-For` only from `TRUSTED_PROXY_CIDRS`. | — |
 | I | Account enumeration | Generic errors. Enumeration-safe hosted signup and recovery start. Usernameless passkey ceremony. Constant-time dummy hashing for unknown users. | The deprecated legacy signup still answers 409 for existing addresses (R5; rate-limited). It closes when `LEGACY_DIRECT_AUTH_API_ENABLED=false`. Timing analysed for password login only. |
 | D | Credential stuffing and bots | Layered sliding-window limits (IP, account, IP+account). Progressive backoff. Adaptive Turnstile that never fails open. `elevated_threat` switch. | Large botnets can still consume capacity; alert on `login_failures` by ASN. |
 | E | Stepping up with someone else's factor | Factors are verified against the interaction's subject. The admin flow requires AAL2 and the staff flag. | — |
@@ -52,7 +54,7 @@ Products' servers ──(3)── token / introspection / Account API / back-cha
 | S | Open redirect or code theft through redirect URIs | Exact matching (loopback port only for native). Unknown client or URI → error page, never a redirect. `iss` response parameter (mix-up defence). | — |
 | T | Authorization code replay | Single use (GETDEL). Replay revokes the grant and its tokens. Bound to client, redirect URI, PKCE and nonce. | — |
 | T | Refresh-token theft | Rotation under a row lock. Reuse outside the 10 s grace window revokes the family and grant, raises a critical alert, notifies the user and sends back-channel logout. | A thief who uses the token before the victim does wins until the victim's reuse is detected. |
-| T | Forged tokens | ES256 via `jose`, `typ` checked (`at+jwt`, `logout+jwt`). Keys encrypted at rest, rotated with overlap; emergency rotation revokes everything. | KEK compromise; KMS integration is the planned mitigation. |
+| T | Forged tokens | ES256 (RS256 for ID and logout tokens of clients that register it) via `jose`; verification pins the algorithm (access tokens ES256 only), `typ` checked (`at+jwt`, `logout+jwt`). Keys encrypted at rest, rotated with overlap; emergency rotation revokes everything. | KEK compromise; KMS integration is the planned mitigation. |
 | R | A product denying an action | Account API actions are audited with the calling `client_id`. | — |
 | I | Token leakage to other clients | Introspection reveals details only to the owning client or audience. Single-audience tokens. Account API BOLA tests on every parameter. | — |
 | I | SSRF via webhook or back-channel URLs | HTTPS only, validated at registration, DNS-resolved at send time with every address vetted and the connection pinned. No redirects, short timeouts, bodies discarded. | — |

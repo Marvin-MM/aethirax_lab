@@ -10,6 +10,10 @@
  * Isolation: database `aethirax_e2e` (reset on every start), Redis db 14,
  * and the dummy secrets of apps/server/.env.test. No process reads a
  * developer `.env` (`--no-env-file`).
+ *
+ * The OpenID conformance run (infra/conformance) reuses this stack with
+ * E2E_PUBLIC_ORIGIN (an https origin), E2E_CADDYFILE and
+ * E2E_CONFORMANCE_REDIRECT_URI.
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,8 +23,13 @@ const root = resolve(import.meta.dir, '../../..');
 const stackDir = resolve(import.meta.dir, '.stack');
 mkdirSync(stackDir, { recursive: true });
 
+const conformanceRedirect = process.env['E2E_CONFORMANCE_REDIRECT_URI'] ?? '';
+const publicOrigin = process.env['E2E_PUBLIC_ORIGIN'] ?? 'http://localhost:8080';
+const proxyPort = new URL(publicOrigin).port || (publicOrigin.startsWith('https:') ? '443' : '80');
+const caddyfile = process.env['E2E_CADDYFILE'] ?? resolve(root, 'infra/proxy/Caddyfile');
+
 export const E2E = {
-  origin: 'http://localhost:8080',
+  origin: publicOrigin,
   mockOrigin: 'http://localhost:4100',
   mailSink: 'http://127.0.0.1:4200',
   stateFile: resolve(stackDir, 'state.json'),
@@ -70,6 +79,10 @@ const serverEnv: Record<string, string> = {
   TURNSTILE_SECRET_KEY: '',
   E2E_STATE_FILE: E2E.stateFile,
   MOCK_CLIENT_ORIGIN: E2E.mockOrigin,
+  ...(conformanceRedirect && {
+    CONFORMANCE_REDIRECT_URI: conformanceRedirect,
+    OIDC_CONFORMANCE_CLIENT_IDS: 'aethirax-conformance-1,aethirax-conformance-2,aethirax-conformance-post',
+  }),
 };
 delete serverEnv['TURNSTILE_SECRET_KEY'];
 const serverEnvFile = writeEnv('server.env', serverEnv);
@@ -112,6 +125,23 @@ async function waitFor(url: string, name: string, timeoutMs = 60_000): Promise<v
   throw new Error(`[e2e] ${name} did not start (see e2e/.stack/${name}.log)`);
 }
 
+/**
+ * The https origin (conformance runs) uses Caddy's internal CA and a name that
+ * may only resolve inside the suite's container: probe through the proxy with
+ * curl, pinning the name to this host and skipping CA verification (test only).
+ */
+async function waitForTlsProxy(timeoutMs = 60_000): Promise<void> {
+  const url = new URL('/healthz', publicOrigin);
+  const resolveTo = `${url.hostname}:${proxyPort}:127.0.0.1`;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const probe = Bun.spawnSync(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '2', '--resolve', resolveTo, url.toString()]);
+    if (probe.stdout.toString() === '200') return;
+    await Bun.sleep(250);
+  }
+  throw new Error('[e2e] proxy did not start (TLS)');
+}
+
 async function shutdown(code = 0): Promise<never> {
   for (const child of children) child.kill();
   if (proxyStarted) Bun.spawnSync(['docker', 'stop', 'aethirax-e2e-proxy'], { stdout: 'ignore', stderr: 'ignore' });
@@ -148,13 +178,14 @@ try {
   Bun.spawnSync(['docker', 'rm', '-f', 'aethirax-e2e-proxy'], { stdout: 'ignore', stderr: 'ignore' });
   const proxy = Bun.spawnSync([
     'docker', 'run', '-d', '--rm', '--name', 'aethirax-e2e-proxy', '--network', 'host',
-    '-v', `${resolve(root, 'infra/proxy/Caddyfile')}:/etc/caddy/Caddyfile:ro`,
-    '-e', 'SITE_ADDRESS=:8080', '-e', 'SERVER_UPSTREAM=127.0.0.1:5100', '-e', 'WEB_UPSTREAM=127.0.0.1:3100',
+    '-v', `${caddyfile}:/etc/caddy/Caddyfile:ro`,
+    '-e', `SITE_ADDRESS=${publicOrigin.startsWith('https:') ? publicOrigin : `:${proxyPort}`}`, '-e', 'SERVER_UPSTREAM=127.0.0.1:5100', '-e', 'WEB_UPSTREAM=127.0.0.1:3100',
     'caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d',
   ], { stdout: 'pipe', stderr: 'pipe' });
   if (proxy.exitCode !== 0) throw new Error(`[e2e] proxy failed: ${proxy.stderr.toString()}`);
   proxyStarted = true;
-  await waitFor(`${E2E.origin}/healthz`, 'proxy');
+  if (publicOrigin.startsWith('https:')) await waitForTlsProxy();
+  else await waitFor(`${E2E.origin}/healthz`, 'proxy');
   console.log('[e2e] stack ready');
   // Keep running until Playwright stops us.
   await new Promise(() => undefined);

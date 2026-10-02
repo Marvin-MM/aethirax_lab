@@ -619,6 +619,8 @@ model OAuthClient {
   status    OAuthClientStatus @default(active)
   /// client_secret_basic for confidential clients, none for native. Extensible (private_key_jwt later).
   token_endpoint_auth_method String   @db.VarChar(40)
+  /// JWS algorithm of ID and logout tokens: ES256 (default) or RS256 (CHECK constraint in SQL).
+  id_token_signed_response_alg String @default("ES256") @db.VarChar(16)
   allowed_scopes             String[]
   allowed_resources          String[]
   /// `aud` of access tokens issued without a resource indicator (defaults to the client_id).

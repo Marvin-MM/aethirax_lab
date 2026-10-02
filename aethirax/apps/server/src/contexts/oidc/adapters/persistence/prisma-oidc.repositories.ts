@@ -21,6 +21,7 @@ import type {
   NewClientRecord,
   ClientPatch,
 } from '../../ports/oidc.ports.js';
+import { DEFAULT_ID_TOKEN_ALG, isSigningAlg } from '../../domain/signing-alg.js';
 
 // ---------------------------------------------------------------------------
 // Clients
@@ -45,6 +46,7 @@ export function toClient(row: NonNullable<ClientRow>): OAuthClient {
     type: row.type,
     status: row.status,
     tokenEndpointAuthMethod: row.token_endpoint_auth_method === 'none' ? 'none' : 'client_secret_basic',
+    idTokenSignedResponseAlg: isSigningAlg(row.id_token_signed_response_alg) ? row.id_token_signed_response_alg : DEFAULT_ID_TOKEN_ALG,
     allowedScopes: row.allowed_scopes,
     allowedResources: row.allowed_resources,
     accessTokenAudience: row.access_token_audience,
@@ -92,6 +94,7 @@ export class PrismaClientRepository implements IClientRepository {
         name: input.name,
         type: input.type,
         token_endpoint_auth_method: input.tokenEndpointAuthMethod,
+        id_token_signed_response_alg: input.idTokenSignedResponseAlg,
         allowed_scopes: input.allowedScopes,
         allowed_resources: input.allowedResources,
         access_token_audience: input.accessTokenAudience,
@@ -140,6 +143,7 @@ export class PrismaClientRepository implements IClientRepository {
           ...(patch.refreshAbsoluteTtlSeconds !== undefined && { refresh_absolute_ttl_seconds: patch.refreshAbsoluteTtlSeconds }),
           ...(patch.defaultAcr !== undefined && { default_acr: patch.defaultAcr }),
           ...(patch.backchannelLogoutUri !== undefined && { backchannel_logout_uri: patch.backchannelLogoutUri }),
+          ...(patch.idTokenSignedResponseAlg !== undefined && { id_token_signed_response_alg: patch.idTokenSignedResponseAlg }),
         },
       });
       if (patch.redirectUris) {
@@ -401,17 +405,20 @@ export class PrismaSigningKeyRepository implements ISigningKeyRepository {
 
   async list(statuses: readonly SigningKeyStatus[]): Promise<SigningKeyRecord[]> {
     const rows = await this.prisma.signingKey.findMany({ where: { status: { in: [...statuses] } }, orderBy: { created_at: 'asc' } });
-    return rows.map((r) => ({
-      kid: r.kid,
-      alg: 'ES256',
-      publicJwk: r.public_jwk as Record<string, unknown>,
-      privateKeyEncrypted: r.private_key_encrypted,
-      kekKid: r.kek_kid,
-      status: r.status,
-      createdAt: r.created_at,
-      activatedAt: r.activated_at,
-      retireAfter: r.retire_after,
-    }));
+    return rows.map((r) => {
+      if (!isSigningAlg(r.alg)) throw new Error(`Unsupported signing key algorithm ${r.alg} (kid ${r.kid})`);
+      return {
+        kid: r.kid,
+        alg: r.alg,
+        publicJwk: r.public_jwk as Record<string, unknown>,
+        privateKeyEncrypted: r.private_key_encrypted,
+        kekKid: r.kek_kid,
+        status: r.status,
+        createdAt: r.created_at,
+        activatedAt: r.activated_at,
+        retireAfter: r.retire_after,
+      };
+    });
   }
 
   async insert(record: SigningKeyRecord): Promise<void> {

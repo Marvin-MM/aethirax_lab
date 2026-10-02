@@ -127,7 +127,7 @@ export class GrantRevocationService {
         sub: grant.userId,
         sid: grant.ssoSessionHandle,
         events: { [BACKCHANNEL_LOGOUT_EVENT]: {} },
-      }, 'logout+jwt');
+      }, 'logout+jwt', client.idTokenSignedResponseAlg);
 
       await this.outbox.enqueue({
         kind: 'backchannel_logout',

@@ -19,8 +19,10 @@ export interface AuthorizationRequest {
   redirectUri: string;
   scopes: string[];
   state: string;
-  nonce: string;
-  codeChallenge: string;
+  /** Always present except for conformance-test clients (`relaxed`). */
+  nonce: string | null;
+  /** Always present except for conformance-test clients (`relaxed`). */
+  codeChallenge: string | null;
   prompt: { none: boolean; login: boolean };
   maxAge: number | null;
   loginHint: string | null;
@@ -56,7 +58,14 @@ const MAX_PARAM_LENGTH = 2048;
 export function validateAuthorizationRequest(
   params: URLSearchParams,
   client: OAuthClient | null,
-  config: { accountApiResource: string | null },
+  config: {
+    accountApiResource: string | null;
+    /**
+     * Conformance-test clients only (OIDC_CONFORMANCE_CLIENT_IDS, never in
+     * production): nonce and PKCE become optional, as in OIDC Core.
+     */
+    relaxedClientIds?: readonly string[];
+  },
 ): AuthorizationValidation {
   const get = (name: string): string | null => {
     const value = params.get(name);
@@ -94,20 +103,26 @@ export function validateAuthorizationRequest(
   const responseMode = get('response_mode');
   if (responseMode && responseMode !== 'query') return fail('invalid_request', 'Only response_mode=query is supported.');
 
-  const scopes = parseScope(get('scope'));
-  if (!scopes.includes('openid')) return fail('invalid_scope', 'The openid scope is required.');
-  const unknown = scopes.filter((s) => !SUPPORTED_SCOPES.includes(s) || !client.allowedScopes.includes(s));
-  if (unknown.length > 0) return fail('invalid_scope', `Scope not allowed for this client: ${unknown.join(' ')}`);
+  const requested = parseScope(get('scope'));
+  if (!requested.includes('openid')) return fail('invalid_scope', 'The openid scope is required.');
+  // OIDC Core §3.1.2.1: scope values that are not understood (or not allowed
+  // for this client) are ignored; the token response states what was granted.
+  const scopes = requested.filter((s) => SUPPORTED_SCOPES.includes(s) && client.allowedScopes.includes(s));
 
+  const relaxed = config.relaxedClientIds?.includes(client.clientId) ?? false;
   if (!state) return fail('invalid_request', 'The state parameter is required.');
   const nonce = get('nonce');
-  if (!nonce) return fail('invalid_request', 'The nonce parameter is required.');
+  if (!nonce && !relaxed) return fail('invalid_request', 'The nonce parameter is required.');
 
   const codeChallenge = get('code_challenge');
   const method = get('code_challenge_method');
-  if (!codeChallenge) return fail('invalid_request', 'PKCE is required (code_challenge).');
-  if (method !== 'S256') return fail('invalid_request', 'Only code_challenge_method=S256 is supported.');
-  if (!isValidCodeChallenge(codeChallenge)) return fail('invalid_request', 'Malformed code_challenge.');
+  if (!codeChallenge && !relaxed) return fail('invalid_request', 'PKCE is required (code_challenge).');
+  if (codeChallenge) {
+    if (method !== 'S256') return fail('invalid_request', 'Only code_challenge_method=S256 is supported.');
+    if (!isValidCodeChallenge(codeChallenge)) return fail('invalid_request', 'Malformed code_challenge.');
+  } else if (method) {
+    return fail('invalid_request', 'code_challenge_method without code_challenge.');
+  }
 
   const promptValues = parseScope(get('prompt'));
   const allowedPrompts = new Set(['none', 'login', 'consent']);

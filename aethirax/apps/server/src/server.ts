@@ -168,6 +168,7 @@ export function createHttpServer(env: Env, container: Container): Elysia<any> {
         introspectPerClient: env.RATE_LIMIT_OAUTH_INTROSPECT_CLIENT_MAX,
       },
       features: container.killSwitches,
+      conformanceMode: env.OIDC_CONFORMANCE_CLIENT_IDS.trim() !== '',
     }))
     // --- Health routes (public) ---
     .use(

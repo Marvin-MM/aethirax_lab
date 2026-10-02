@@ -1,0 +1,614 @@
+{
+  "suite": "OpenID Foundation conformance suite",
+  "suiteVersion": "5.3.1",
+  "generatedAt": "2026-10-02T06:36:57.793Z",
+  "plans": [
+    {
+      "plan": "oidcc-basic-certification-test-plan",
+      "modules": [
+        {
+          "module": "oidcc-server",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 53,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-response-type-missing",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 31,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-userinfo-get",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 52,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-userinfo-post-header",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 53,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-userinfo-post-body",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 51,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-request-without-nonce-succeeds-for-code-flow",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 27,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-scope-profile",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "WARNING",
+          "successes": 53,
+          "failures": 0,
+          "warnings": 1,
+          "findings": [
+            {
+              "result": "WARNING",
+              "condition": "VerifyScopesReturnedInUserInfoClaims",
+              "message": "'claims' in userinfo doesn't contain all scope items of scope in authorization request(corresponds to scope standard claims)"
+            }
+          ]
+        },
+        {
+          "module": "oidcc-scope-email",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "WARNING",
+          "successes": 56,
+          "failures": 0,
+          "warnings": 1,
+          "findings": [
+            {
+              "result": "WARNING",
+              "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+              "message": "Unexpectedly found email in id_token. The conformance suite did not request the 'email' claim is returned in the id_token and hence did not expect the server to include it; as per the spec link for this response_type scope=email is a short hand for 'please give me access to the user's email address in the userinfo response'. Technically returning unrequested claims does not violate the specifications but it could be a bug in the server and may result in user data being exposed in unintended ways if the relying party did not expect the email to be in the id_token, and then uses the id_token to provide proof of the authentication event to other parties."
+            }
+          ]
+        },
+        {
+          "module": "oidcc-scope-address",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "SKIPPED",
+          "successes": 15,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-scope-phone",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "SKIPPED",
+          "successes": 15,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-scope-all",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "SKIPPED",
+          "successes": 15,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-alternate-happy-flow",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "WARNING",
+          "successes": 56,
+          "failures": 0,
+          "warnings": 1,
+          "findings": [
+            {
+              "result": "WARNING",
+              "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+              "message": "Unexpectedly found email in id_token. The conformance suite did not request the 'email' claim is returned in the id_token and hence did not expect the server to include it; as per the spec link for this response_type scope=email is a short hand for 'please give me access to the user's email address in the userinfo response'. Technically returning unrequested claims does not violate the specifications but it could be a bug in the server and may result in user data being exposed in unintended ways if the relying party did not expect the email to be in the id_token, and then uses the id_token to provide proof of the authentication event to other parties."
+            }
+          ]
+        },
+        {
+          "module": "oidcc-display-page",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 46,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-display-popup",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 46,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-prompt-login",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "REVIEW",
+          "successes": 80,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-prompt-none-not-logged-in",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 33,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-prompt-none-logged-in",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 79,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-max-age-1",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "REVIEW",
+          "successes": 82,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-max-age-10000",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 82,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-request-with-unknown-parameter-succeeds",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 46,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-id-token-hint",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 80,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-login-hint",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 47,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ui-locales",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 47,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-claims-locales",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 47,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-request-with-acr-values-succeeds",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 48,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-codereuse",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 54,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-codereuse-30seconds",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 58,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-registered-redirect-uri",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "REVIEW",
+          "successes": 22,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-post-request-succeeds",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 46,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-server-client-secret-post",
+          "variant": {
+            "client_auth_type": "client_secret_post",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 45,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "SKIPPED",
+          "successes": 25,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-claims-essential",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "WARNING",
+          "successes": 55,
+          "failures": 0,
+          "warnings": 1,
+          "findings": [
+            {
+              "result": "WARNING",
+              "condition": "EnsureUserInfoContainsName",
+              "message": "name not found in userinfo"
+            }
+          ]
+        },
+        {
+          "module": "oidcc-ensure-request-object-with-redirect-uri",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "REVIEW",
+          "successes": 24,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-refresh-token",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 139,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        },
+        {
+          "module": "oidcc-ensure-request-with-valid-pkce-succeeds",
+          "variant": {
+            "client_auth_type": "client_secret_basic",
+            "server_metadata": "discovery",
+            "response_type": "code",
+            "response_mode": "default",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 47,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        }
+      ]
+    },
+    {
+      "plan": "oidcc-config-certification-test-plan",
+      "modules": [
+        {
+          "module": "oidcc-discovery-endpoint-verification",
+          "variant": {
+            "server_metadata": "discovery",
+            "client_registration": "static_client"
+          },
+          "status": "FINISHED",
+          "result": "PASSED",
+          "successes": 34,
+          "failures": 0,
+          "warnings": 0,
+          "findings": []
+        }
+      ]
+    }
+  ]
+}

@@ -129,7 +129,7 @@ export class TokenService {
       authTime: new Date(data.authTime),
       scopes: data.scopes,
     };
-    const response = await this.mint(client, user, ctx, data.resource, now, { nonce: data.nonce });
+    const response = await this.mint(client, user, ctx, data.resource, now, data.nonce ? { nonce: data.nonce } : {});
     if (data.scopes.includes('offline_access')) {
       const refresh = randomToken();
       await this.deps.refreshTokens.issue({
@@ -294,5 +294,7 @@ export function toSubject(user: User): TokenSubject {
     email: user.email,
     emailVerified: user.emailVerified,
     name: `${user.firstName} ${user.lastName}`.trim(),
+    givenName: user.firstName.trim(),
+    familyName: user.lastName.trim(),
   };
 }

@@ -12,6 +12,7 @@ const client = (overrides: Partial<OAuthClient> = {}): OAuthClient => ({
   type: 'confidential_web',
   status: 'active',
   tokenEndpointAuthMethod: 'client_secret_basic',
+  idTokenSignedResponseAlg: 'ES256',
   allowedScopes: ['openid', 'profile', 'email', 'offline_access', 'account:profile.read'],
   allowedResources: ['https://account.example.test/api'],
   accessTokenAudience: null,
@@ -56,6 +57,10 @@ describe('PKCE (S256 only)', () => {
   test('RFC 7636 appendix B vector verifies', () => {
     expect(challenge).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
     expect(verifyPkce(verifier, challenge)).toBe(true);
+  });
+  test('no challenge at authorization (conformance clients): a verifier must not appear either', () => {
+    expect(verifyPkce(null, null)).toBe(true);
+    expect(verifyPkce(verifier, null)).toBe(false);
   });
   test('wrong, short or missing verifiers fail', () => {
     expect(verifyPkce(`${verifier}x`, challenge)).toBe(false);
@@ -110,7 +115,6 @@ describe('authorization request validation (§8.4)', () => {
     ['implicit flow', { response_type: 'token' }, 'unsupported_response_type'],
     ['form_post', { response_mode: 'form_post' }, 'invalid_request'],
     ['no openid', { scope: 'email' }, 'invalid_scope'],
-    ['unknown scope', { scope: 'openid admin' }, 'invalid_scope'],
     ['request object', { request: 'eyJ' }, 'request_not_supported'],
     ['bad prompt', { prompt: 'select_account' }, 'invalid_request'],
     ['account scope without resource', { scope: 'openid account:profile.read' }, 'invalid_scope'],
@@ -122,6 +126,22 @@ describe('authorization request validation (§8.4)', () => {
       expect(result.failure.kind).toBe('redirect');
       expect(result.failure.error).toBe(error);
     }
+  });
+  test('unsupported or disallowed scope values are ignored (OIDC Core §3.1.2.1)', () => {
+    const result = validateAuthorizationRequest(params({ scope: 'openid admin address' }), client(), config);
+    expect(result.ok && result.request.scopes).toEqual(['openid']);
+  });
+  test('nonce and PKCE are optional only for conformance-test clients', () => {
+    const relaxed = { ...config, relaxedClientIds: [client().clientId] };
+    const noNonce = validateAuthorizationRequest(params({ nonce: null, code_challenge: null, code_challenge_method: null }), client(), relaxed);
+    expect(noNonce.ok).toBe(true);
+    if (noNonce.ok) {
+      expect(noNonce.request.nonce).toBeNull();
+      expect(noNonce.request.codeChallenge).toBeNull();
+    }
+    // Malformed PKCE is still refused for them; everyone else keeps the strict profile.
+    expect(validateAuthorizationRequest(params({ code_challenge_method: 'plain' }), client(), relaxed).ok).toBe(false);
+    expect(validateAuthorizationRequest(params({ nonce: null }), client(), { ...config, relaxedClientIds: ['someone-else'] }).ok).toBe(false);
   });
   test('Account API scopes require the Account API resource', () => {
     const ok = validateAuthorizationRequest(params({ scope: 'openid account:profile.read', resource: config.accountApiResource }), client(), config);

@@ -15,7 +15,7 @@
 ## What it provides
 
 - **OpenID Connect Provider** (ADR 0005, built on `jose`):
-  - Authorization Code + PKCE (S256 only), discovery, JWKS (ES256 with staged rotation), token, userinfo, introspection, revocation.
+  - Authorization Code + PKCE (S256 only), discovery, JWKS (ES256, plus RS256 for ID tokens of clients that register it; staged rotation per algorithm), token, userinfo, introspection, revocation.
   - Refresh-token rotation with a 10 s grace window and reuse detection.
   - RP-initiated and back-channel logout.
   - Nothing else: no implicit grant, dynamic registration or front-channel logout.

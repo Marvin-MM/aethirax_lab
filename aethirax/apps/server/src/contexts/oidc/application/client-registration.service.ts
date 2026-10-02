@@ -12,6 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import { clientBrandingSchema, validateRedirectUriForRegistration, type ClientBranding, type OAuthClient, type OAuthClientType } from '../domain/client.js';
 import { SUPPORTED_SCOPES } from '../domain/scopes.js';
+import { DEFAULT_ID_TOKEN_ALG, type SigningAlg } from '../domain/signing-alg.js';
 import type { ClientPatch, IClientRepository } from '../ports/oidc.ports.js';
 import { hashClientSecret } from './client-authenticator.js';
 import type { KeyLike } from '../../../shared/crypto/key-ring.js';
@@ -38,6 +39,8 @@ export interface RegisterClientInput {
   refreshAbsoluteTtlSeconds?: number;
   defaultAcr?: string | null;
   backchannelLogoutUri?: string | null;
+  /** JWS algorithm for ID and logout tokens (default ES256). */
+  idTokenSignedResponseAlg?: SigningAlg;
   branding?: Partial<ClientBranding> | null;
   /** Fixed client_id (dev seeds only); random otherwise. */
   clientId?: string;
@@ -86,6 +89,7 @@ export class ClientRegistrationService {
       name: input.name,
       type: input.type,
       tokenEndpointAuthMethod: input.type === 'native' ? 'none' : 'client_secret_basic',
+      idTokenSignedResponseAlg: input.idTokenSignedResponseAlg ?? DEFAULT_ID_TOKEN_ALG,
       allowedScopes: scopes,
       allowedResources: input.allowedResources ?? [],
       accessTokenAudience: input.accessTokenAudience ?? null,

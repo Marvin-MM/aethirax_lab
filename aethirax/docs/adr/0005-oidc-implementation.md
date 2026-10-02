@@ -36,7 +36,7 @@ A provider was configured with PKCE required, dev interactions off, and revocati
 
 ## Decision
 
-Implement the minimal D2 surface in-house, with **`jose` (6.2.2, already a pinned dependency) for every JOSE operation**. That covers ES256 key generation, JWS signing and verification, JWK export, and JWKS.
+Implement the minimal D2 surface in-house, with **`jose` (6.2.2, already a pinned dependency) for every JOSE operation**. That covers ES256 and RS256 key generation, JWS signing and verification, JWK export, and JWKS. ES256 signs access tokens and, by default, ID and logout tokens. RS256 is mandatory to implement for ID tokens (OIDC Core §15.1), so a client may register `id_token_signed_response_alg = RS256`; each algorithm has its own key with the same rotation lifecycle.
 
 JWT, JWS and JWK handling is never hand-rolled. Protocol validation is written against the specifications (RFC 6749, 7009, 7636, 7662, 8252, 8707, 9068, 9207; OIDC Core, Discovery, RP-Initiated Logout, Back-Channel Logout) and covered by tests.
 

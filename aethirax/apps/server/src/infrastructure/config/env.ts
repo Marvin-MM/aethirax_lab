@@ -312,6 +312,12 @@ const envSchema = z.object({
   HSTS_PRELOAD: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   // §12: outbound webhooks and back-channel logout.
   // Development only: allows http:// and private/loopback targets. Refused in production.
+  /**
+   * OpenID conformance testing only (docs/conformance): client ids whose
+   * requests may omit PKCE and nonce and which may use client_secret_post,
+   * as the OpenID Foundation test plans require. Refused in production.
+   */
+  OIDC_CONFORMANCE_CLIENT_IDS: z.string().default(''),
   WEBHOOK_ALLOW_PRIVATE_TARGETS: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
   // Encrypts webhook signing secrets at rest (64 hex); falls back to ENCRYPTION_KEY. _RING enables rotation.
@@ -361,6 +367,9 @@ const envSchema = z.object({
 const refinedEnvSchema = envSchema.superRefine((env, ctx) => {
   if (env.NODE_ENV === 'production' && !env.PUBLIC_ORIGIN.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['PUBLIC_ORIGIN'], message: 'PUBLIC_ORIGIN must be https:// in production' });
+  }
+  if (env.NODE_ENV === 'production' && env.OIDC_CONFORMANCE_CLIENT_IDS.trim()) {
+    ctx.addIssue({ code: 'custom', path: ['OIDC_CONFORMANCE_CLIENT_IDS'], message: 'OIDC_CONFORMANCE_CLIENT_IDS is for conformance testing and must be empty in production' });
   }
   if (env.NODE_ENV === 'production' && !env.RESEND_API_URL.startsWith('https://')) {
     ctx.addIssue({ code: 'custom', path: ['RESEND_API_URL'], message: 'RESEND_API_URL must be https:// in production' });

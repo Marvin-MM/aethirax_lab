@@ -4,13 +4,14 @@ This page is for the engineers who deploy and run Aethirax: routing, Redis, back
 
 ## Listeners and routing
 
-One server process opens three listeners:
+One server process opens three listeners, and the hosted web app (`apps/web`) runs as a separate process:
 
 | Listener | Env | Default | Exposure |
 |---|---|---|---|
 | Public HTTP: OIDC endpoints, Account API, Admin API, legacy `/api/v1` | `PORT` | 5000 | Behind the reverse proxy on the public origin (`PUBLIC_ORIGIN`) |
 | Interaction API (`/internal/interaction/v1`) | `INTERNAL_API_PORT` | 5001 | **Private network only.** Only the hosted web app may reach it. Never route it through the proxy. |
 | gRPC (`auth.AuthService`, `aethirax.identity.v1.*`) | `GRPC_PORT` | 50051 | Service network only, with mTLS |
+| Hosted web app (sign-in and account pages) | web `PORT` | 3000 | Behind the reverse proxy only. It reaches the server's Interaction API at `SERVER_INTERNAL_URL` with `INTERNAL_API_SECRET`. |
 
 The public origin is shared by the server and the hosted web app (ADR 0002). The reverse proxy routes by path:
 
@@ -20,11 +21,13 @@ The public origin is shared by the server and the hosted web app (ADR 0002). The
 | `/api/account/v1/*`, `/api/admin/v1/*` | server |
 | `/api/v1/*` (legacy, deprecated) | server |
 | `/health/*` | server (internal health checks only; do not publish) |
-| everything else (`/sign-in`, `/account/*`, assets) | hosted web app |
+| everything else (`/login`, `/account/*`, recovery pages, assets) | hosted web app |
 
 Proxy requirements:
 
-- Terminate TLS. Set `X-Forwarded-For` / `X-Forwarded-Proto`, and list the proxy addresses in `TRUSTED_PROXY_CIDRS`. Forwarded headers from any other source are ignored.
+- Terminate TLS. Set `X-Forwarded-For` / `X-Forwarded-Proto`, and list the proxy addresses in `TRUSTED_PROXY_CIDRS` (server and web). Forwarded headers from any other source are ignored.
+- Strip `X-Aethirax-Client-Ip` and `X-Aethirax-User-Agent` from client requests (the reference `infra/proxy/Caddyfile` does). Only the web app sets them, on its private connection to the Interaction API.
+- The web app rebuilds each request on its `PUBLIC_ORIGIN`, so it must equal the origin browsers use, scheme included; otherwise form posts fail React Router's Origin check.
 - Never strip or rewrite `Cookie` or `Set-Cookie`. The `__Host-` cookies require `Secure`, `Path=/` and no `Domain`.
 - Buffering limits must be at least the server's body limits. Strip `Server` and other version headers.
 - **Port exposure check (release gate):** from outside the private network, `INTERNAL_API_PORT` and `GRPC_PORT` must refuse connections.
@@ -90,7 +93,7 @@ Audit archival (moving old chain segments to WORM storage and anchoring the head
 
 | Key | Env / location | Schedule | How |
 |---|---|---|---|
-| Token signing keys (ES256) | `signing_keys` table | Every 90 days, plus emergency rotation | Admin API: `POST /api/admin/v1/signing-keys/stage`, wait at least `JWKS_CACHE_MAX_AGE` (1 h), then `POST …/promote`. The old key retires automatically after `SIGNING_KEY_RETIRE_MARGIN_SECONDS` past the longest token TTL. Emergency: `POST …/emergency-rotate`. See the [playbook](playbooks/signing-key-compromise.md). |
+| Token signing keys (one ES256 and one RS256 key; RS256 signs ID and logout tokens only for clients registered with `id_token_signed_response_alg = RS256`) | `signing_keys` table | Every 90 days, plus emergency rotation | Admin API: `POST /api/admin/v1/signing-keys/stage` (stages a key per algorithm), wait at least `JWKS_CACHE_MAX_AGE` (1 h), then `POST …/promote`. The old key retires automatically after `SIGNING_KEY_RETIRE_MARGIN_SECONDS` past the longest token TTL. Emergency: `POST …/emergency-rotate`. See the [playbook](playbooks/signing-key-compromise.md). |
 | Signing-key KEK | `SIGNING_KEY_ENCRYPTION_KEY(_RING)` | Yearly | Add the new KEK to the ring as current, then stage and promote a signing key. Remove the old KEK once no stored key uses it. |
 | Client secrets | `oauth_client_secrets` | Yearly per client, or on suspicion | Admin API `POST /api/admin/v1/clients/:client_id/secrets/rotate`. Two active secrets overlap until the product switches over. Each server process caches client registrations for 10 s, so a new secret, a disabled client or edited redirect URIs reach every replica within 10 s. For an immediate stop, engage the `client:<client_id>` kill switch. |
 | Webhook signing secrets | `webhook_subscription_secrets` | Yearly per subscription | Admin API `POST /api/admin/v1/webhooks/:id/rotate-secret`. The two-secret overlap lets the receiver accept either `kid`. |
@@ -107,12 +110,13 @@ Store every secret in the platform's secret manager, never in images or the repo
 
 | Job | Gates |
 |---|---|
-| `static` | Frozen-lockfile install, typecheck, ESLint (including the layering rules), unit tests, Argon2id latency budget |
+| `static` | Frozen-lockfile install, typecheck, ESLint (including the layering rules), unit tests (server and web), Argon2id latency budget |
 | `integration` | Integration and legacy regression suites against PostgreSQL 16 and Redis 7, migration drift check, **log scan** (no registered test secret, JWT or session secret in any captured log line) |
+| `e2e` | Playwright against the full stack behind the proxy: every core flow with JavaScript on and off, virtual WebAuthn passkeys, axe (WCAG 2.2 AA) on every page, and a guard that fails on any CSP or Trusted Types violation |
 | `security` | gitleaks (secrets, full history), semgrep (SAST: TypeScript, Node.js, secrets, JWT rules), OSV-Scanner (dependency vulnerabilities from `bun.lock`) |
-| `image` | Runtime image build, Trivy (fails on fixable HIGH and CRITICAL), Syft SPDX SBOM uploaded as an artifact |
+| `image` | Runtime image builds (server and web), Trivy (fails on fixable HIGH and CRITICAL), Syft SPDX SBOM uploaded as an artifact |
 
-The load suite (`apps/server/load/`) is a manual release gate on staging hardware (see performance.md).
+The load suite (`apps/server/load/`) is a manual release gate on staging hardware (see performance.md). The OpenID conformance run (`infra/conformance/run.sh`, results in [conformance/](conformance/README.md)) is a release gate for any change to the OIDC endpoints, token contents or discovery; it needs Docker and about five minutes.
 
 ## PCI DSS scope
 

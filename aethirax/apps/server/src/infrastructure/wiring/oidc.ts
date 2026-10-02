@@ -109,7 +109,9 @@ export function wireOidc(params: {
     env.SIGNING_KEY_RETIRE_MARGIN_SECONDS,
   );
   const clientSecretKey = resolveKeyRing({ ringJson: env.CLIENT_SECRET_HMAC_KEY_RING, currentSecret: env.CLIENT_SECRET_HMAC_KEY });
-  const authenticator = new ClientAuthenticator(clients, clientSecretKey);
+  // Conformance testing only (refused in production by the env schema).
+  const relaxedClientIds = env.OIDC_CONFORMANCE_CLIENT_IDS.split(',').map((s) => s.trim()).filter(Boolean);
+  const authenticator = new ClientAuthenticator(clients, clientSecretKey, relaxedClientIds);
   const revocation = new GrantRevocationService(grants, clients, signingKeys, new PrismaOutboxEventRepository(prisma), audit, params.outboxPayloadKey, issuer, params.events, params.uow);
   const tokenIssuer = new TokenIssuer(signingKeys, registry, issuer, env.ID_TOKEN_TTL, accountApiResource);
 
@@ -119,6 +121,7 @@ export function wireOidc(params: {
     config: {
       issuer,
       accountApiResource,
+      relaxedClientIds,
       codeTtlSeconds: env.AUTHORIZATION_CODE_TTL_SECONDS,
       interactionTtlSeconds: env.INTERACTION_TTL_SECONDS,
       interactionUrl: (state) => `${env.PUBLIC_ORIGIN}/login?interaction=${encodeURIComponent(state.id)}`,

@@ -26,6 +26,7 @@ import type { PasskeyService } from '../../../credential/application/passkey.ser
 import type { StepUpUseCase } from '../../../../application/use-cases/mfa.use-cases.js';
 import type { IClientRepository } from '../../../oidc/ports/oidc.ports.js';
 import type { OAuthClient } from '../../../oidc/domain/client.js';
+import { SIGNING_ALGS } from '../../../oidc/domain/signing-alg.js';
 import type { ClientRegistrationService } from '../../../oidc/application/client-registration.service.js';
 import type { SigningKeyService } from '../../../oidc/application/signing-key.service.js';
 import type { GrantRevocationService } from '../../../oidc/application/grant-revocation.service.js';
@@ -108,6 +109,7 @@ const clientUpdateSchema = z.object({
   access_token_ttl_seconds: z.number().int().min(300).max(3600).optional(),
   backchannel_logout_uri: z.string().url().max(2048).nullable().optional(),
   default_acr: z.string().max(100).nullable().optional(),
+  id_token_signed_response_alg: z.enum(SIGNING_ALGS).optional(),
 }).strict();
 
 const clientCreateSchema = clientUpdateSchema.extend({
@@ -122,7 +124,7 @@ function clientView(c: OAuthClient): Record<string, unknown> {
     redirect_uris: c.redirectUris, post_logout_redirect_uris: c.postLogoutRedirectUris, return_urls: c.returnUrls,
     allowed_scopes: c.allowedScopes, allowed_resources: c.allowedResources, access_token_ttl_seconds: c.accessTokenTtlSeconds,
     refresh_idle_ttl_seconds: c.refreshIdleTtlSeconds, refresh_absolute_ttl_seconds: c.refreshAbsoluteTtlSeconds,
-    backchannel_logout_uri: c.backchannelLogoutUri, default_acr: c.defaultAcr, branding: c.branding,
+    backchannel_logout_uri: c.backchannelLogoutUri, default_acr: c.defaultAcr, id_token_signed_response_alg: c.idTokenSignedResponseAlg, branding: c.branding,
   };
 }
 
@@ -255,6 +257,7 @@ export function createAdminApi(deps: AdminApiDeps) {
           ...(input.access_token_ttl_seconds && { accessTokenTtlSeconds: input.access_token_ttl_seconds }),
           ...(input.backchannel_logout_uri && { backchannelLogoutUri: input.backchannel_logout_uri }),
           ...(input.default_acr !== undefined && { defaultAcr: input.default_acr }),
+          ...(input.id_token_signed_response_alg && { idTokenSignedResponseAlg: input.id_token_signed_response_alg }),
           ...(input.branding && { branding: { ...input.branding, logo_url: input.branding.logo_url ?? null, primary_color: input.branding.primary_color ?? null, accent_color: input.branding.accent_color ?? null } }),
         });
         // The secret is shown exactly once.
@@ -273,6 +276,7 @@ export function createAdminApi(deps: AdminApiDeps) {
           ...(input.access_token_ttl_seconds !== undefined && { accessTokenTtlSeconds: input.access_token_ttl_seconds }),
           ...(input.backchannel_logout_uri !== undefined && { backchannelLogoutUri: input.backchannel_logout_uri }),
           ...(input.default_acr !== undefined && { defaultAcr: input.default_acr }),
+          ...(input.id_token_signed_response_alg && { idTokenSignedResponseAlg: input.id_token_signed_response_alg }),
         });
         return clientView(client);
       }))
@@ -313,13 +317,13 @@ export function createAdminApi(deps: AdminApiDeps) {
           activated_at: k.activatedAt?.toISOString() ?? null, retire_after: k.retireAfter?.toISOString() ?? null,
         })),
       })))
-      .post('/signing-keys/stage', (c) => mutate(c, 'signing_keys.stage', { destructive: false }, async () => ({ kid: await deps.signingKeys.stageNext() })))
-      .post('/signing-keys/promote', (c) => mutate(c, 'signing_keys.promote', { destructive: true }, async () => ({ kid: await deps.signingKeys.promoteNext() })))
+      .post('/signing-keys/stage', (c) => mutate(c, 'signing_keys.stage', { destructive: false }, async () => ({ kids: await deps.signingKeys.stageNext() })))
+      .post('/signing-keys/promote', (c) => mutate(c, 'signing_keys.promote', { destructive: true }, async () => ({ kids: await deps.signingKeys.promoteNext() })))
       .post('/signing-keys/emergency-rotate', (c) => mutate(c, 'signing_keys.emergency_rotate', { destructive: true }, async () => {
         // Playbook: signing key compromise — retire every published key, revoke every grant.
         const rotated = await deps.signingKeys.emergencyRotate();
         const revokedGrants = await deps.revocation.revokeAll('key_compromise');
-        return { new_kid: rotated.newKid, retired: rotated.retired, revoked_grants: revokedGrants };
+        return { new_kids: rotated.newKids, retired: rotated.retired, revoked_grants: revokedGrants };
       }))
 
       // ---- Kill switches ----

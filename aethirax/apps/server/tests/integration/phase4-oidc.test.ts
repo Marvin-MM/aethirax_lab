@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
-import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { createRemoteJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
 import type { InteractionResponse } from '@aethirax/contracts';
 import { startHarness, CookieJar, STRONG_PASSWORD, type Harness } from '../regression/harness.js';
 import { getPrismaClient } from '../../src/adapters/outbound/persistence/prisma-client.js';
@@ -17,6 +17,7 @@ let h: Harness;
 let web: { client: OAuthClient; secret: string };
 let otherWeb: { client: OAuthClient; secret: string };
 let native: OAuthClient;
+let rsWeb: { client: OAuthClient; secret: string };
 
 const WEB_REDIRECT = 'https://app.example.test/callback';
 const WEB_POST_LOGOUT = 'https://app.example.test/signed-out';
@@ -36,6 +37,8 @@ beforeAll(async () => {
   const b = await reg.register({ name: 'Phase 4 Other', type: 'confidential_web', redirectUris: ['https://other.example.test/cb'] });
   otherWeb = { client: b.client, secret: b.clientSecret! };
   native = (await reg.register({ name: 'Phase 4 Native', type: 'native', redirectUris: ['http://127.0.0.1/callback', 'com.example.phase4:/cb'] })).client;
+  const rs = await reg.register({ name: 'Phase 4 RS256', type: 'confidential_web', redirectUris: ['https://rs.example.test/cb'], backchannelLogoutUri: 'https://rs.example.test/backchannel', idTokenSignedResponseAlg: 'RS256' });
+  rsWeb = { client: rs.client, secret: rs.clientSecret! };
 });
 
 afterAll(async () => {
@@ -167,24 +170,44 @@ describe('discovery and JWKS (§8.2, §8.9)', () => {
       expect(doc['response_types_supported']).toEqual(['code']);
       expect(doc['code_challenge_methods_supported']).toEqual(['S256']);
       expect(doc['grant_types_supported']).toEqual(['authorization_code', 'refresh_token']);
-      expect(doc['id_token_signing_alg_values_supported']).toEqual(['ES256']);
-      expect(doc['token_endpoint_auth_methods_supported']).not.toContain('client_secret_post');
+      expect(doc['id_token_signing_alg_values_supported']).toEqual(['ES256', 'RS256']);
+      // client_secret_post is advertised only in conformance mode (never in production).
+      expect(doc['token_endpoint_auth_methods_supported']).toEqual(['client_secret_basic', 'none']);
       expect(doc['backchannel_logout_supported']).toBe(true);
       expect(doc['frontchannel_logout_supported']).toBe(false);
     }
   });
 
-  test('/jwks.json is cacheable and exposes only public EC keys', async () => {
+  test('/jwks.json is cacheable and exposes only public keys: an ES256 (EC) and an RS256 (RSA) key', async () => {
     const res = await h.http('GET', '/jwks.json', { origin: null });
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe(`public, max-age=${h.env.JWKS_CACHE_MAX_AGE}`);
     const { keys } = (typeof res.body === 'string' ? JSON.parse(res.body) : res.body) as { keys: Record<string, unknown>[] };
-    expect(keys.length).toBeGreaterThan(0);
+    expect(new Set(keys.map((k) => k['alg']))).toEqual(new Set(['ES256', 'RS256']));
     for (const key of keys) {
-      expect(key['kty']).toBe('EC');
-      expect(key['alg']).toBe('ES256');
-      expect(key['d']).toBeUndefined();
+      expect(key['kty']).toBe(key['alg'] === 'ES256' ? 'EC' : 'RSA');
+      for (const privateMember of ['d', 'p', 'q', 'dp', 'dq', 'qi']) expect(key[privateMember]).toBeUndefined();
     }
+  });
+
+  test('a client registered for RS256 gets RS256 ID tokens; access tokens stay ES256', async () => {
+    const { email } = await h.createVerifiedUser('oidc-rs256');
+    const jar = new CookieJar();
+    const { verifier, challenge } = pkce();
+    const { location } = await authorize(jar, { client: rsWeb.client, challenge });
+    const done = await loginThroughInteraction(jar, location!, email);
+    const code = codeFrom((done.step as { location: string }).location);
+    const tokens = await exchange(code, verifier, rsWeb, 'https://rs.example.test/cb');
+    expect(tokens.status).toBe(200);
+    const idToken = tokens.json['id_token'] as string;
+    expect(decodeProtectedHeader(idToken).alg).toBe('RS256');
+    expect(decodeProtectedHeader(tokens.json['access_token'] as string).alg).toBe('ES256');
+    const jwks = createRemoteJWKSet(new URL(`${h.baseUrl}/jwks.json`));
+    const { payload } = await jwtVerify(idToken, jwks, { issuer: h.env.PUBLIC_ORIGIN, audience: rsWeb.client.clientId, algorithms: ['RS256'] });
+    expect(payload['email']).toBe(email);
+    // An RS256 ID token is accepted as id_token_hint (prompt=none for the same session).
+    const hinted = await authorize(jar, { client: rsWeb.client, extra: { prompt: 'none', id_token_hint: idToken } });
+    expect(new URL(hinted.location!).searchParams.get('code')).toBeTruthy();
   });
 });
 
@@ -222,6 +245,15 @@ describe('confidential client: full code flow (§8.13)', () => {
     const claims = await info.json() as Record<string, unknown>;
     expect(claims['sub']).toBe(userId);
     expect(claims['email']).toBe(email);
+    expect(claims).toMatchObject({ name: 'Reg Ression', given_name: 'Reg', family_name: 'Ression' });
+
+    // RFC 6750 §2.2: the token may be a form-encoded body parameter, but never in two places.
+    const bodyToken = await form('/oauth/userinfo', { access_token: tokens['access_token']! });
+    expect(bodyToken.status).toBe(200);
+    expect(bodyToken.json['sub']).toBe(userId);
+    const both = await form('/oauth/userinfo', { access_token: tokens['access_token']! }, `Bearer ${tokens['access_token']}`);
+    expect(both.status).toBe(400);
+    expect(both.json['error']).toBe('invalid_request');
 
     // Refresh → rotation.
     const r1 = await refresh(tokens['refresh_token']!);
@@ -548,23 +580,29 @@ describe('signing key rotation (§8.9)', () => {
     };
     const { tokens } = await fullCodeFlow('rotation');
     const oldKid = decodeProtectedHeader(tokens['access_token']!).kid!;
+    const activeRsKid = (await keys.list()).find((k) => k.alg === 'RS256' && k.status === 'active')!.kid;
 
-    const nextKid = await keys.stageNext();
-    expect(await jwks()).toEqual(expect.arrayContaining([oldKid, nextKid]));
+    const staged = await keys.stageNext();
+    expect(staged).toHaveLength(2); // one per algorithm
+    expect(await jwks()).toEqual(expect.arrayContaining([oldKid, activeRsKid, ...staged]));
 
     await keys.promoteNext();
     const after = await fullCodeFlow('rotation-after');
-    expect(decodeProtectedHeader(after.tokens['access_token']!).kid).toBe(nextKid);
+    const nextKid = decodeProtectedHeader(after.tokens['access_token']!).kid!;
+    expect(staged).toContain(nextKid);
+    const statuses = new Map((await keys.list()).map((k) => [k.kid, k.status]));
+    expect(statuses.get(oldKid)).toBe('retiring');
+    expect(statuses.get(activeRsKid)).toBe('retiring');
     expect(await jwks()).toEqual(expect.arrayContaining([oldKid, nextKid]));
     // A token signed by the retiring key still validates.
     const info = await fetch(`${h.baseUrl}/oauth/userinfo`, { headers: { authorization: `Bearer ${tokens['access_token']}` } });
     expect(info.status).toBe(200);
 
     const retired = await keys.retireExpired(new Date(Date.now() + 365 * 24 * 3600 * 1000));
-    expect(retired).toContain(oldKid);
+    expect(retired).toEqual(expect.arrayContaining([oldKid, activeRsKid]));
     const published = await jwks();
     expect(published).not.toContain(oldKid);
-    expect(published).toContain(nextKid);
+    expect(published).toEqual(expect.arrayContaining(staged));
   });
 });
 
@@ -641,5 +679,19 @@ describe('logout (§8.11)', () => {
     expect(grants.length).toBeGreaterThan(0);
     expect(grants.every((g) => g.revoked_at !== null)).toBe(true);
     expect((await refresh(tokens.json['refresh_token'] as string)).json['error']).toBe('invalid_grant');
+  });
+});
+
+describe('scope handling (OIDC Core §3.1.2.1)', () => {
+  test('unsupported or disallowed scope values are ignored; the token response lists what was granted', async () => {
+    const { email } = await h.createVerifiedUser('scope-ignore');
+    const jar = new CookieJar();
+    const { verifier, challenge } = pkce();
+    const { location } = await authorize(jar, { client: web.client, challenge, scope: 'openid email phone address made-up-scope' });
+    const done = await loginThroughInteraction(jar, location!, email);
+    const tokens = await exchange(codeFrom((done.step as { location: string }).location), verifier);
+    expect(tokens.status).toBe(200);
+    expect(tokens.json['scope']).toBe('openid email');
+    expect(decodeJwt(tokens.json['access_token'] as string)['scope']).toBe('openid email');
   });
 });
