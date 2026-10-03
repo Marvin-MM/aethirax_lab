@@ -7,8 +7,10 @@
  *   bun run db:seed:clients
  *
  * Refuses to run in production. The web client's secret is printed ONCE to
- * this terminal (it is stored only as a keyed hash); re-seeding an existing
- * client never prints or rotates a secret.
+ * this terminal (it is stored only as a keyed hash). Re-seeding an existing
+ * client reconciles its URIs, scopes and resources with this file (so a
+ * changed PUBLIC_ORIGIN or mock origin takes effect) but never prints or
+ * rotates a secret.
  */
 import { validateEnv } from '../src/infrastructure/config/env.js';
 import { getPrismaClient, disconnectPrisma } from '../src/adapters/outbound/persistence/prisma-client.js';
@@ -41,7 +43,8 @@ const seeds: RegisterClientInput[] = [
     name: 'Aethirax Mock Web Client',
     type: 'confidential_web',
     redirectUris: [`${mockOrigin}/callback`],
-    postLogoutRedirectUris: [`${mockOrigin}/`],
+    // apps/mock-client returns to /logged-out after RP-initiated logout.
+    postLogoutRedirectUris: [`${mockOrigin}/logged-out`],
     returnUrls: [`${mockOrigin}/`],
     backchannelLogoutUri: mockBackchannel,
     allowedScopes: ['openid', 'profile', 'email', 'offline_access', 'account:profile.read', 'account:sessions.read', 'account:sessions.revoke', 'account:apps.read'],
@@ -59,8 +62,18 @@ const seeds: RegisterClientInput[] = [
 ];
 
 for (const seed of seeds) {
-  if (await clients.findByClientId(seed.clientId!)) {
-    console.log(`[seed-dev-clients] ${seed.clientId} already exists — unchanged`);
+  const existing = await clients.findByClientId(seed.clientId!);
+  if (existing) {
+    // Same values the registration validated (development seeds only).
+    await clients.update(existing.id, {
+      redirectUris: seed.redirectUris,
+      postLogoutRedirectUris: seed.postLogoutRedirectUris ?? [],
+      returnUrls: seed.returnUrls ?? [],
+      ...(seed.allowedScopes && { allowedScopes: seed.allowedScopes }),
+      allowedResources: seed.allowedResources ?? [],
+      backchannelLogoutUri: seed.backchannelLogoutUri ?? null,
+    });
+    console.log(`[seed-dev-clients] ${seed.clientId} already exists — URIs, scopes and resources reconciled; secret unchanged`);
     continue;
   }
   const { client, clientSecret } = await registration.register(seed);

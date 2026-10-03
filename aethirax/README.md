@@ -38,11 +38,14 @@ cd apps/web && bun run test && bun run test:e2e   # Vitest; Playwright on the fu
 infra/conformance/run.sh            # OpenID conformance (Basic OP, Config OP)
 ```
 
-To run the server on the host instead:
+To develop on the host instead (hot reload; `http://localhost:3000` is the issuer and the hosted UI):
 
 ```sh
-cd apps/server
-bun run db:generate && bun run db:migrate && bun run dev
+cp apps/server/.env.example apps/server/.env   # fill in secrets
+cp apps/web/.env.example apps/web/.env         # INTERNAL_API_SECRET = the server's
+(cd apps/server && bun run db:generate && bun run db:migrate && bun run dev)
+(cd apps/web && bun run dev)
+(cd apps/server && bun run db:seed:clients)    # optional: mock OAuth clients
 ```
 
 See `apps/server/README.md` for configuration, APIs and operations.

@@ -12,7 +12,7 @@ export function Turnstile({ siteKey }: { siteKey: string | null }) {
   if (!siteKey) return null;
   return (
     <div className="space-y-2">
-      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer nonce={nonce} />
+      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer nonce={nonce} suppressHydrationWarning />
       <div className="cf-turnstile" data-sitekey={siteKey} data-response-field-name="turnstile_token" data-theme="auto" />
       <noscript>
         <p className="text-sm text-danger">{t('turnstile.noscript')}</p>

@@ -44,13 +44,23 @@ export function PasskeyAssertion({ optionsUrl, csrfToken, fields = {}, label, au
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+  // One interaction, one answer: once the user starts the button ceremony the
+  // autofill ceremony stands down (a late autofill start would abort it), and
+  // only one signed response is in flight at a time (a second would reach an
+  // interaction that is already complete). A rejected answer re-enables retry.
+  const explicit = useRef(false);
+  const submitting = useRef(false);
 
   const complete = (response: unknown) => {
+    if (submitting.current) return;
+    submitting.current = true;
     const form = new FormData();
     form.set('csrf_token', csrfToken);
     for (const [k, v] of Object.entries(fields)) form.set(k, v);
     form.set('passkey_response', JSON.stringify(response));
-    void submit(form, { method: 'post' });
+    void submit(form, { method: 'post' }).finally(() => {
+      submitting.current = false;
+    });
   };
 
   useEffect(() => {
@@ -60,7 +70,9 @@ export function PasskeyAssertion({ optionsUrl, csrfToken, fields = {}, label, au
       if (!(await browserSupportsWebAuthnAutofill())) return;
       try {
         const optionsJSON = (await fetchOptions(optionsUrl, csrfToken)) as Parameters<typeof startAuthentication>[0]['optionsJSON'];
-        complete(await startAuthentication({ optionsJSON, useBrowserAutofill: true }));
+        if (explicit.current) return;
+        const response = await startAuthentication({ optionsJSON, useBrowserAutofill: true });
+        if (!explicit.current) complete(response);
       } catch {
         // Autofill was dismissed or replaced by the button ceremony: nothing to report.
       }
@@ -79,6 +91,7 @@ export function PasskeyAssertion({ optionsUrl, csrfToken, fields = {}, label, au
         onClick={async () => {
           setError(null);
           setBusy(true);
+          explicit.current = true;
           try {
             const optionsJSON = (await fetchOptions(optionsUrl, csrfToken)) as Parameters<typeof startAuthentication>[0]['optionsJSON'];
             complete(await startAuthentication({ optionsJSON }));

@@ -12,14 +12,43 @@
 
 ## Run
 
-```sh
-# from aethirax/ — the whole local stack (proxy on :8080, mock product on :4000)
-AETHIRAX_INTERNAL_API_SECRET=$(openssl rand -hex 32) docker compose -f infra/docker/docker-compose.yml up -d --build
+### Local development (hot reload)
 
-# or the app alone against a running server
+```sh
+# 1. Backend (apps/server/.env: PUBLIC_ORIGIN=http://localhost:3000, TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128)
+cd apps/server && bun run dev
+
+# 2. Hosted UI
 cd apps/web
-PUBLIC_ORIGIN=http://localhost:8080 SERVER_INTERNAL_URL=http://127.0.0.1:5001 INTERNAL_API_SECRET=… bun run dev
+cp .env.example .env          # then set INTERNAL_API_SECRET to the backend's INTERNAL_API_SECRET
+bun run dev                   # http://localhost:3000
+
+# 3. Optional: OAuth clients to sign in to (mock web + native)
+cd apps/server && bun run db:seed:clients
 ```
+
+`bun run dev` starts `dev.ts`, React Router's custom-server pattern:
+
+- **Vite in middleware mode** serves modules with hot reload.
+- **Pages go through the production pipeline** (`server/pipeline.ts`): CSP nonce with Trusted Types, same-origin actions, trusted-proxy client IP and security headers. So a CSP problem shows up in development, not first in production.
+- **One origin, as in production.** Like the reverse proxy, the dev server forwards `/oauth/*`, `/.well-known/*`, `/jwks.json` and `/api/*` to the backend (`DEV_SERVER_UPSTREAM`, default `http://127.0.0.1:5000`), so `http://localhost:3000` is both the issuer and the hosted UI. The backend's `PUBLIC_ORIGIN` must be that origin.
+
+Under Bun, the dev server watches files by polling (Bun 1.3's `fs.watch` never reports changes to Vite).
+
+Two start-up notices are expected and harmless:
+- *"The `envFile` option is deprecated"* comes from `@react-router/dev`'s internal Vite instances; the fix belongs upstream.
+- *Future Flag Warning* for `v8_middleware` and `v8_passThroughRequests`. Both are deferred on purpose: one changes the load context API, the other the request URL loaders see. The other v8 flags are enabled in `react-router.config.ts`.
+
+### Whole stack in containers
+
+```sh
+# from aethirax/ (proxy on :8080, mock product on :4000)
+AETHIRAX_INTERNAL_API_SECRET=$(openssl rand -hex 32) docker compose -f infra/docker/docker-compose.yml up -d --build
+```
+
+### Production
+
+`bun run build`, then `bun run start` (`server.ts`: static assets plus the same pipeline), behind the reverse proxy.
 
 | Variable | Meaning |
 |---|---|
@@ -30,6 +59,8 @@ PUBLIC_ORIGIN=http://localhost:8080 SERVER_INTERNAL_URL=http://127.0.0.1:5001 IN
 | `DEFAULT_LOCALE` | Default `en` |
 | `LOGO_ORIGINS` | HTTPS origins client logos may load from |
 | `TRUSTED_PROXY_CIDRS` | Proxies whose `X-Forwarded-For` is trusted |
+| `PORT` | Listening port (default 3000) |
+| `DEV_SERVER_UPSTREAM` | Development only: the backend's public listener (default `http://127.0.0.1:5000`) |
 
 ## Test
 
@@ -48,5 +79,7 @@ The end-to-end stack uses the `aethirax_e2e` database (reset on every run), Redi
 | `app/lib/*.server.ts` | Interaction API client, configuration, security headers, client IP: server-only |
 | `app/components/*` | Layout, form pieces, passkey ceremonies, Turnstile, Continue; `ui/*` holds the primitives |
 | `app/locales/en.ts` | Every string (i18next) |
-| `server.ts` | Production server (`Bun.serve`) |
+| `server.ts` | Production server (`Bun.serve`): static assets, then the shared pipeline |
+| `dev.ts` | Development server: Vite middleware mode, the shared pipeline, backend forwarding |
+| `server/pipeline.ts` | Request pipeline shared by both: same-origin actions, load context, security headers |
 | `e2e/*` | Playwright specs, the stack runner and helpers |

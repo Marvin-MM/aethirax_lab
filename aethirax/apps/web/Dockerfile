@@ -40,6 +40,7 @@ COPY --from=prod-deps --chown=aethirax:aethirax /app /app
 COPY --chown=aethirax:aethirax packages/contracts /app/packages/contracts
 COPY --from=build --chown=aethirax:aethirax /app/apps/web/build /app/apps/web/build
 COPY --chown=aethirax:aethirax apps/web/server.ts /app/apps/web/server.ts
+COPY --chown=aethirax:aethirax apps/web/server/pipeline.ts /app/apps/web/server/pipeline.ts
 COPY --chown=aethirax:aethirax apps/web/app/lib/config.server.ts apps/web/app/lib/load-context.ts apps/web/app/lib/net.server.ts apps/web/app/lib/security-headers.server.ts /app/apps/web/app/lib/
 WORKDIR /app/apps/web
 USER aethirax

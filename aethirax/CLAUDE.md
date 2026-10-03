@@ -19,6 +19,7 @@ Bun workspace:
 - Integration tests: `bun run test:integration`. This resets and migrates the **test** database (`aethirax_test`, derived from `DATABASE_URL`, or `TEST_DATABASE_URL`) and uses Redis db 15. `tests/setup/test-env.ts` refuses any other target.
 - Prisma (from `apps/server`): `bun run db:generate` writes the client to `src/generated/prisma` (gitignored; import from there, not `@prisma/client`). `bun run db:migrate` applies migrations. Migrations are a one-off job; the app never migrates on start.
 - Compose: `AETHIRAX_INTERNAL_API_SECRET=$(openssl rand -hex 32) docker compose -f infra/docker/docker-compose.yml up -d --build`.
+- Local development: `bun run dev` in `apps/server` and in `apps/web` (`dev.ts`: Vite middleware mode behind the same pipeline as production, `server/pipeline.ts`; it forwards the backend's public paths so `http://localhost:3000` is the one origin; both `.env` files use `PUBLIC_ORIGIN=http://localhost:3000`).
 - Web (from `apps/web`): `bun run typecheck`, `bun run lint`, `bun run test` (Vitest), `bun run test:e2e` (Playwright; starts `e2e/stack.ts` on the `aethirax_e2e` database and Redis db 14).
 - Conformance: `infra/conformance/run.sh` (Docker; Basic OP and Config OP plans over TLS).
 

@@ -41,9 +41,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="color-scheme" content="light dark" />
         <meta name="referrer" content="strict-origin-when-cross-origin" />
+        {/*
+          Browsers hide nonce attributes once parsed (getAttribute returns ""),
+          so every element carrying one opts out of React's attribute check,
+          as React Router's own <Scripts> do.
+          Development only: Vite's client reads its CSP nonce from this tag (HMR styles, error overlay).
+        */}
+        {import.meta.env.DEV ? <meta property="csp-nonce" nonce={nonce} suppressHydrationWarning /> : null}
         <Meta />
-        <Links />
-        {css ? <style nonce={nonce}>{css}</style> : null}
+        {/* Same-origin stylesheets need no nonce (style-src 'self'); "" stops <Links> falling back to the server-only context nonce. */}
+        <Links nonce="" />
+        {css ? <style nonce={nonce} suppressHydrationWarning>{css}</style> : null}
       </head>
       <body className="min-h-dvh bg-surface text-ink antialiased">
         {children}

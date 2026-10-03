@@ -5,13 +5,13 @@
   "type": "module",
   "description": "Aethirax hosted sign-in and account UI (React Router v7 framework mode, SSR).",
   "scripts": {
-    "dev": "react-router dev",
+    "dev": "bun dev.ts",
     "build": "react-router build",
     "start": "NODE_ENV=production bun run server.ts",
     "typecheck": "react-router typegen && tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "lint": "eslint app tests e2e server.ts"
+    "lint": "eslint app tests e2e server server.ts dev.ts"
   },
   "dependencies": {
     "@aethirax/contracts": "workspace:*",
