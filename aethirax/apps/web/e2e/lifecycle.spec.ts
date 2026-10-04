@@ -91,7 +91,11 @@ test('delete the account, then restore it by signing in', async ({ page }) => {
   await signUpThroughMock(page, email);
   await page.goto(`${ORIGIN}/account/delete`);
   await expectAccessible(page);
-  await page.getByLabel('I understand that my account will be deleted').check();
+  // Typed confirmation: another address is refused.
+  await page.getByLabel('Your e-mail address').fill('someone-else@e2e.example.test');
+  await page.getByRole('button', { name: 'Delete my account' }).click();
+  await expect(page.getByText('This does not match your account’s e-mail address.').first()).toBeVisible();
+  await page.getByLabel('Your e-mail address').fill(email.toUpperCase());
   await page.getByRole('button', { name: 'Delete my account' }).click();
   await page.waitForURL(/\/logged-out\?notice=deletion_scheduled/);
 

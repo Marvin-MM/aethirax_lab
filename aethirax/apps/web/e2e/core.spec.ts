@@ -22,7 +22,10 @@ test.describe('core flows', () => {
     await page.goto(`${ORIGIN}/account/sessions`);
     await expectAccessible(page);
     const before = Date.now();
-    await page.getByRole('button', { name: /Sign out here/ }).click();
+    // A confirmation step (a <details> disclosure: works with and without JavaScript).
+    await page.locator('main summary', { hasText: 'Sign out here' }).click();
+    await expect(page.getByText('Sign out on this device? You will need to sign in again.')).toBeVisible();
+    await page.getByRole('button', { name: 'Sign out here' }).click();
     await page.waitForURL(/\/logged-out/);
 
     // The product received a back-channel logout and ended its own session.

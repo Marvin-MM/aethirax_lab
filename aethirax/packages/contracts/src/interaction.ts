@@ -48,7 +48,7 @@ export type SecondFactorMethod = 'totp' | 'passkey' | 'recovery_code';
 
 export type InteractionStep =
   | { type: 'show_login'; login_hint: string | null; methods: { password: boolean; passkey: boolean; social: string[] }; signup_allowed: boolean; turnstile_required: boolean }
-  | { type: 'show_signup'; documents: LegalDocumentSummary[]; turnstile_required: boolean }
+  | { type: 'show_signup'; documents: LegalDocumentSummary[]; social: string[]; turnstile_required: boolean }
   | { type: 'show_verify_email'; masked_email: string }
   | { type: 'show_mfa'; methods: SecondFactorMethod[] }
   | { type: 'show_terms'; documents: LegalDocumentSummary[] }

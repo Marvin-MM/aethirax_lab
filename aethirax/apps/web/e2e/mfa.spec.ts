@@ -17,9 +17,24 @@ test('TOTP enrolment, step-up via acr_values, MFA at the next sign-in', async ({
   await page.getByLabel('Code from the app').fill(totp(secret));
   await page.getByRole('button', { name: 'Turn on' }).click();
   await expect(page.getByText('Authenticator app turned on.')).toBeVisible();
-  const recoveryCodes = (await page.locator('#recovery-codes li').allTextContents()).map((c) => c.trim());
-  expect(recoveryCodes.length).toBeGreaterThan(0);
+  const firstCodes = (await page.locator('#new-recovery-codes li').allTextContents()).map((c) => c.trim());
+  expect(firstCodes.length).toBeGreaterThan(0);
+  if (testInfo.project.use.javaScriptEnabled !== false) {
+    await expect(page.getByRole('button', { name: 'Copy codes' })).toBeVisible();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download' }).click();
+    expect((await download).suggestedFilename()).toBe('aethirax-recovery-codes.txt');
+  }
   await expectAccessible(page);
+
+  // Regenerating invalidates the current codes, so it asks first.
+  await page.goto(`${ORIGIN}/account/security`);
+  await page.locator('#recovery-codes summary').click();
+  await expect(page.getByText('Generate new codes? Your current recovery codes will stop working.')).toBeVisible();
+  await page.locator('#recovery-codes').getByRole('button', { name: 'Generate new codes' }).click();
+  await expect(page.getByText('Your new recovery codes')).toBeVisible();
+  const recoveryCodes = (await page.locator('#new-recovery-codes li').allTextContents()).map((c) => c.trim());
+  expect(recoveryCodes).not.toEqual(firstCodes);
 
   // The product asks for AAL2: the existing session is stepped up in place.
   await page.goto(MOCK);

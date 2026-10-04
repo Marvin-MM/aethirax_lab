@@ -40,6 +40,10 @@ export default function ForgotPassword() {
       <AuthLayout title={t('reset.title')}>
         <Alert tone="success">{t('reset.sent')}</Alert>
         <ResetForm email={actionData.sentTo} />
+        <div className="flex flex-wrap justify-between gap-x-6 gap-y-2 border-t border-line pt-4 text-sm">
+          <Link className="link" to={back}>{t('common.backToSignIn')}</Link>
+          <a className="link" href={`/forgot-password${interactionId ? `?interaction=${encodeURIComponent(interactionId)}` : ''}`}>{t('reset.differentAddress')}</a>
+        </div>
       </AuthLayout>
     );
   }
@@ -51,7 +55,7 @@ export default function ForgotPassword() {
         {actionData?.challenge ? <Turnstile siteKey={turnstileSiteKey} /> : null}
         <SubmitButton block pendingLabel={t('common.working')}>{t('forgot.submit')}</SubmitButton>
       </Form>
-      <p className="text-sm">
+      <p className="border-t border-line pt-4 text-sm">
         <Link className="link" to={back}>{t('common.backToSignIn')}</Link>
       </p>
     </AuthLayout>

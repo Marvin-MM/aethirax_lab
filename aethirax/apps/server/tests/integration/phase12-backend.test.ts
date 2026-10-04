@@ -68,6 +68,18 @@ async function socialCallback(jar: CookieJar, ix: InteractionResponse, profile: 
 }
 
 describe('social sign-in inside an interaction (§6.6)', () => {
+  test('the sign-up step lists the same enabled providers as the sign-in step', async () => {
+    const jar = new CookieJar();
+    const ix = await startInteraction(jar);
+    const login = ix.step as Extract<InteractionResponse['step'], { type: 'show_login' }>;
+    const res = await h.internal('GET', `${IX}/${ix.interaction_id}/signup`, { jar });
+    expect(res.status).toBe(200);
+    const signup = (res.body as InteractionResponse).step as Extract<InteractionResponse['step'], { type: 'show_signup' }>;
+    expect(signup.type).toBe('show_signup');
+    expect(signup.social).toEqual(login.methods.social);
+    expect(signup.social.length).toBeGreaterThan(0);
+  });
+
   test('an unknown identity with an unused verified e-mail creates an account and signs it in', async () => {
     const jar = new CookieJar();
     const ix = await startInteraction(jar);

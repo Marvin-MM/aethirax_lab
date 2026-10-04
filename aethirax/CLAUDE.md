@@ -38,3 +38,5 @@ Bun workspace:
 - Every page must work without JavaScript (plain forms; passkeys and Turnstile excepted). The `no-js` Playwright project enforces it.
 - CSP: per-request nonce, Trusted Types, `form-action 'self'`. No inline scripts without the nonce, no `dangerouslySetInnerHTML`, no new third-party origins. Leaving the origin after a POST goes through the Continue page.
 - Every string lives in `app/locales/en.ts`. Pages must pass axe (WCAG 2.2 AA).
+- Destructive actions go through `ConfirmAction`.
+- JavaScript-only controls render in place, disabled, until hydration (no layout shift, CLS 0) and carry `.needs-js`; never change the DOM structure around an input at hydration. See the web README's "UI patterns".

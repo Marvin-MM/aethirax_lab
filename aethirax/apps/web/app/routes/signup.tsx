@@ -6,13 +6,15 @@ import type { Route } from './+types/signup';
 import { AuthLayout } from '../components/auth-layout';
 import { Continue } from '../components/continue';
 import { CsrfInput, SubmitButton } from '../components/form-bits';
+import { Divider, SocialButtons } from '../components/social-buttons';
 import { Turnstile } from '../components/turnstile';
 import { Checkbox } from '../components/ui/checkbox';
 import { ErrorSummary } from '../components/ui/error-summary';
 import { Field } from '../components/ui/field';
+import { PasswordField } from '../components/ui/password-field';
 import { ApiError } from '../lib/api.server';
 import { formErrorList } from '../lib/form-errors';
-import { interactionIdFrom, loadStep, submitStep, type ActionData } from '../lib/interaction.server';
+import { interactionIdFrom, loadStep, startSocial, submitStep, type ActionData } from '../lib/interaction.server';
 import { useStepForm } from '../lib/use-step-form';
 
 export { shouldRevalidate } from '../lib/should-revalidate';
@@ -34,19 +36,28 @@ export async function loader(args: Route.LoaderArgs) {
 }
 
 export async function action(args: Route.ActionArgs) {
-  return submitStep(args, { schema: signupSchema, formData: await args.request.formData(), path: '/signup' });
+  const formData = await args.request.formData();
+  if (formData.get('intent') === 'social') return startSocial(args, formData);
+  return submitStep(args, { schema: signupSchema, formData, path: '/signup' });
 }
 
 export default function Signup() {
   const { t } = useTranslation();
   const { step, interactionId, csrfToken, turnstileSiteKey } = useLoaderData<typeof loader>();
-  const actionData = useActionData<ActionData>();
+  const actionData = useActionData<ActionData & { socialError?: string }>();
   const [form, fields] = useStepForm(signupSchema, actionData?.result);
   if (actionData?.continueTo) return <Continue to={actionData.continueTo} />;
+  const errors = [...formErrorList(t, form.errors), ...(actionData?.socialError ? [t(actionData.socialError)] : [])];
 
   return (
     <AuthLayout title={t('signup.title')}>
-      <ErrorSummary errors={formErrorList(t, form.errors).map((message) => ({ message }))} />
+      <ErrorSummary errors={errors.map((message) => ({ message }))} />
+      {step.social.length > 0 ? (
+        <>
+          <SocialButtons providers={step.social} csrfToken={csrfToken} />
+          <Divider label={t('signup.orWithEmail')} />
+        </>
+      ) : null}
       <Form method="post" {...getFormProps(form)} className="space-y-4">
         <CsrfInput token={csrfToken} />
         <div className="grid gap-4 sm:grid-cols-2">
@@ -54,7 +65,7 @@ export default function Signup() {
           <Field {...getInputProps(fields.last_name, { type: 'text' })} label={t('fields.lastName')} autoComplete="family-name" required errors={formErrorList(t, fields.last_name.errors)} />
         </div>
         <Field {...getInputProps(fields.email, { type: 'email' })} label={t('fields.email')} autoComplete="email" required errors={formErrorList(t, fields.email.errors)} />
-        <Field
+        <PasswordField
           {...getInputProps(fields.password, { type: 'password' })}
           label={t('fields.password')}
           description={t('signup.passwordHelp')}
@@ -62,6 +73,7 @@ export default function Signup() {
           required
           errors={formErrorList(t, fields.password.errors)}
         />
+        {step.documents.length > 0 ? (
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium text-ink">{t('signup.legalLegend')}</legend>
           {step.documents.map((doc) => (
@@ -83,11 +95,12 @@ export default function Signup() {
           ))}
           {fields.accepted_document_ids.errors ? <p className="text-sm font-medium text-danger">{formErrorList(t, fields.accepted_document_ids.errors).join(' ')}</p> : null}
         </fieldset>
+        ) : null}
         <Checkbox id="remember_me" name="remember_me" label={t('login.rememberMe')} />
         {step.turnstile_required || actionData?.challenge ? <Turnstile siteKey={turnstileSiteKey} /> : null}
         <SubmitButton block pendingLabel={t('common.working')}>{t('signup.submit')}</SubmitButton>
       </Form>
-      <p className="text-sm">
+      <p className="border-t border-line pt-4 text-sm">
         {t('signup.haveAccount')} <Link className="link" to={`/login?interaction=${encodeURIComponent(interactionId)}`}>{t('signup.signIn')}</Link>
       </p>
     </AuthLayout>

@@ -222,6 +222,8 @@ export class SignInFlow {
     return {
       type: 'show_signup',
       documents: documents.map(toLegalSummary),
+      // Sign-up with a provider creates the account, then asks for the terms (show_terms).
+      social: await this.deps.socialProviders.listEnabled(),
       turnstile_required: this.deps.bot ? await this.deps.bot.challengeRequired('signup', ctx.ipAddress) : false,
     };
   }

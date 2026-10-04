@@ -5,11 +5,12 @@
  * Without JavaScript (or WebAuthn) these controls do not render.
  */
 import { browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, startAuthentication, startRegistration, WebAuthnAbortService } from '@simplewebauthn/browser';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSubmit } from 'react-router';
 import { KeyRound } from 'lucide-react';
 import { Button } from './ui/button';
+import { cn } from './ui/cn';
 
 async function fetchOptions(url: string, csrfToken: string): Promise<unknown> {
   const body = new FormData();
@@ -19,10 +20,16 @@ async function fetchOptions(url: string, csrfToken: string): Promise<unknown> {
   return ((await res.json()) as { options: unknown }).options;
 }
 
-export function useWebAuthnSupport(): boolean {
-  const [supported, setSupported] = useState(false);
-  useEffect(() => setSupported(browserSupportsWebAuthn()), []);
-  return supported;
+const noSubscription = () => () => undefined;
+
+/**
+ * WebAuthn support: `null` while unknown (server rendering and hydration),
+ * then true or false. While unknown, the passkey buttons render disabled in
+ * place, so nothing below them moves when they come alive (no layout shift
+ * under a pointer); with scripting off, `.needs-js` hides them (app.css).
+ */
+export function useWebAuthnSupport(): boolean | null {
+  return useSyncExternalStore(noSubscription, () => browserSupportsWebAuthn(), () => null);
 }
 
 interface AssertionProps {
@@ -81,13 +88,13 @@ export function PasskeyAssertion({ optionsUrl, csrfToken, fields = {}, label, au
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!supported) return null;
+  if (supported === false) return null;
   return (
-    <div className="space-y-2">
+    <div className={cn('space-y-2', supported === null && 'needs-js')}>
       <Button
         variant={variant}
         block
-        disabled={busy}
+        disabled={busy || supported === null}
         onClick={async () => {
           setError(null);
           setBusy(true);
@@ -117,12 +124,14 @@ export function PasskeyRegistration({ optionsUrl, csrfToken, label }: { optionsU
   const supported = useWebAuthnSupport();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!supported) return <p className="text-sm text-ink-muted">{t('passkey.unsupported')}</p>;
+  if (supported === false) return <p className="text-sm text-ink-muted">{t('passkey.unsupported')}</p>;
   return (
     <div className="space-y-2">
+      <p className="no-js-only text-sm text-ink-muted">{t('passkey.needsJs')}</p>
       <Button
         variant="secondary"
-        disabled={busy}
+        className={supported === null ? 'needs-js' : undefined}
+        disabled={busy || supported === null}
         onClick={async () => {
           setError(null);
           setBusy(true);

@@ -19,7 +19,15 @@ import { useBranding } from './lib/use-branding';
 import { AuthLayout } from './components/auth-layout';
 import { NavigationFocus } from './components/navigation-focus';
 
-export const links: LinksFunction = () => [{ rel: 'stylesheet', href: stylesheet }];
+export const links: LinksFunction = () => [
+  { rel: 'stylesheet', href: stylesheet },
+  // Icons: the mark on a dark tile, visible on light and dark tab strips (scripts/brand-assets.py).
+  { rel: 'icon', href: '/brand/favicon.ico', sizes: '48x48' },
+  { rel: 'icon', href: '/brand/icon-32.png', type: 'image/png', sizes: '32x32' },
+  { rel: 'icon', href: '/brand/icon-16.png', type: 'image/png', sizes: '16x16' },
+  { rel: 'apple-touch-icon', href: '/brand/apple-touch-icon.png' },
+  { rel: 'manifest', href: '/site.webmanifest' },
+];
 
 export function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
@@ -40,6 +48,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="color-scheme" content="light dark" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1120" />
         <meta name="referrer" content="strict-origin-when-cross-origin" />
         {/*
           Browsers hide nonce attributes once parsed (getAttribute returns ""),

@@ -1,6 +1,6 @@
 import type { ActivityPage } from '@aethirax/contracts';
 import { useTranslation } from 'react-i18next';
-import { data, Link, useLoaderData } from 'react-router';
+import { data, Link, useLoaderData, useSearchParams } from 'react-router';
 import type { Route } from './+types/activity';
 import { PortalPage, Section } from '../../components/portal-page';
 import { useFormatter } from '../../lib/format';
@@ -19,6 +19,8 @@ export default function Activity() {
   const { t } = useTranslation();
   const format = useFormatter();
   const { items, next_cursor } = useLoaderData<typeof loader>();
+  const [params] = useSearchParams();
+  const paged = params.has('cursor');
   return (
     <PortalPage title={t('account.activity.title')} description={t('account.activity.description')}>
       <Section title={t('account.activity.listTitle')}>
@@ -36,7 +38,12 @@ export default function Activity() {
             ))}
           </ol>
         )}
-        {next_cursor ? <Link className="link text-sm" to={`?cursor=${encodeURIComponent(next_cursor)}`}>{t('account.activity.older')}</Link> : null}
+        {next_cursor || paged ? (
+          <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            {paged ? <Link className="link" to=".">{t('account.activity.newest')}</Link> : null}
+            {next_cursor ? <Link className="link" to={`?cursor=${encodeURIComponent(next_cursor)}`}>{t('account.activity.older')}</Link> : null}
+          </div>
+        ) : null}
       </Section>
     </PortalPage>
   );

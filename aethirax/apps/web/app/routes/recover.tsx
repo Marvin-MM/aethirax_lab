@@ -10,6 +10,7 @@ import { Turnstile } from '../components/turnstile';
 import { Alert } from '../components/ui/alert';
 import { ErrorSummary } from '../components/ui/error-summary';
 import { Field } from '../components/ui/field';
+import { PasswordField } from '../components/ui/password-field';
 import { formErrorList } from '../lib/form-errors';
 import { useFormatter } from '../lib/format';
 import { interactionIdFrom, loadStep, startStandaloneSignIn, submitStep, type ActionData } from '../lib/interaction.server';
@@ -47,6 +48,27 @@ export async function action(args: Route.ActionArgs) {
   }
 }
 
+/** The main recovery path; `support` replaces the e-mail stages when there is no recovery address. */
+const STAGES = ['email', 'verify_primary', 'verify_recovery_email', 'waiting', 'set_password'] as const;
+
+function RecoveryProgress({ stage }: { stage: string }) {
+  const { t } = useTranslation();
+  const index = STAGES.indexOf(stage as (typeof STAGES)[number]);
+  if (index < 0) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-medium text-ink-muted">
+        {t('recover.progress', { step: index + 1, total: STAGES.length, label: t(`recover.stageLabel.${STAGES[index]}`) })}
+      </p>
+      <div className="flex gap-1" aria-hidden="true">
+        {STAGES.map((s, i) => (
+          <span key={s} className={i <= index ? 'h-1.5 flex-1 rounded-full bg-brand' : 'h-1.5 flex-1 rounded-full bg-line'} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Recover() {
   const { t } = useTranslation();
   const format = useFormatter();
@@ -60,6 +82,7 @@ export default function Recover() {
 
   return (
     <AuthLayout title={t('recover.title')} description={t(`recover.stage.${step.stage}`)}>
+      <RecoveryProgress stage={step.stage} />
       <ErrorSummary errors={[...new Set(errors)].map((message) => ({ message }))} />
       {step.stage === 'email' ? (
         <>
@@ -88,23 +111,24 @@ export default function Recover() {
         </Form>
       ) : null}
       {step.stage === 'waiting' ? (
-        <div className="space-y-3 text-sm">
+        <Alert tone="info" title={t('recover.waitingTitle')}>
           <p>{t('recover.waiting', { date: format.dateTime(step.available_at) })}</p>
           <p>{t('recover.waitingCancel')}</p>
-        </div>
+        </Alert>
       ) : null}
-      {step.stage === 'support' ? <p className="text-sm">{t('recover.support')}</p> : null}
+      {step.stage === 'support' ? <Alert tone="info">{t('recover.support')}</Alert> : null}
       {step.stage === 'set_password' ? (
         <Form method="post" {...getFormProps(pwForm)} className="space-y-4">
           <CsrfInput token={csrfToken} />
           <input type="text" name="username" autoComplete="username" hidden readOnly />
-          <Field {...getInputProps(pwFields.new_password, { type: 'password' })} label={t('fields.newPassword')} description={t('recover.passwordHelp')} autoComplete="new-password" required errors={formErrorList(t, pwFields.new_password.errors)} />
+          <PasswordField {...getInputProps(pwFields.new_password, { type: 'password' })} label={t('fields.newPassword')} description={t('recover.passwordHelp')} autoComplete="new-password" required errors={formErrorList(t, pwFields.new_password.errors)} />
           <SubmitButton block intent="complete" pendingLabel={t('common.working')}>{t('recover.complete')}</SubmitButton>
         </Form>
       ) : null}
-      <p className="text-sm">
+      <div className="flex flex-wrap justify-between gap-x-6 gap-y-2 border-t border-line pt-4 text-sm">
+        <Link className="link" to="/login">{t('common.backToSignIn')}</Link>
         <Link className="link" to="/recover/cancel">{t('recover.cancelLink')}</Link>
-      </p>
+      </div>
     </AuthLayout>
   );
 }

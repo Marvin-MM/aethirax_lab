@@ -4,9 +4,9 @@
  * form fields straight through. Server cookies are relayed unchanged.
  */
 import { parseWithZod } from '@conform-to/zod/v4';
-import type { InteractionResponse, InteractionStep, InteractionStepType } from '@aethirax/contracts';
+import { SOCIAL_PROVIDERS, type InteractionResponse, type InteractionStep, type InteractionStepType, type SocialStartResponse } from '@aethirax/contracts';
 import { data, redirect, type AppLoadContext } from 'react-router';
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import { api, ApiError, withCookies } from './api.server';
 import { config } from './config.server';
 import { toBranding, type BrandingData } from './branding';
@@ -188,5 +188,25 @@ export function jsonField(value: string): unknown {
     return JSON.parse(value) as unknown;
   } catch {
     return null;
+  }
+}
+
+const socialSchema = z.object({ csrf_token: z.string(), provider: z.enum(SOCIAL_PROVIDERS) });
+
+/**
+ * "Continue with Google / GitHub" from any sign-in or sign-up step: the
+ * server returns the provider URL and the browser leaves through the
+ * Continue page (a cross-origin redirect after POST is blocked by CSP).
+ */
+export async function startSocial(args: Args, formData: FormData): Promise<ReturnType<typeof data<ActionData & { socialError?: string }>>> {
+  const parsed = socialSchema.safeParse(Object.fromEntries(formData));
+  const id = interactionIdFrom(args.request);
+  if (!parsed.success || !id) return data({ socialError: 'errors.socialFailed' }, { status: 400 });
+  try {
+    const res = await api(args.request, args.context).post<SocialStartResponse>(`/interactions/${id}/social/${parsed.data.provider}`, { csrf_token: parsed.data.csrf_token });
+    return leave(args.context, res.body.redirect_to, withCookies(res.setCookies));
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    return data({ socialError: errorMessageKey(err.code) }, { status: err.status >= 500 ? 503 : 400 });
   }
 }

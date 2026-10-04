@@ -57,6 +57,13 @@
   h1, h2, h3 {
     text-wrap: balance;
   }
+  /* <details> menus and confirmations draw their own trigger. */
+  summary {
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
 }
 
 @layer components {
@@ -68,6 +75,22 @@
   }
   .link:hover {
     text-decoration-thickness: 2px;
+  }
+}
+
+/*
+ * Progressive enhancement without layout shift: controls that need JavaScript
+ * render in place (disabled) until the page is interactive; with scripting
+ * off they are hidden and `.no-js-only` explains the alternative instead.
+ */
+@media (scripting: none) {
+  .needs-js {
+    display: none !important;
+  }
+}
+@media (scripting: enabled) {
+  .no-js-only {
+    display: none !important;
   }
 }
 

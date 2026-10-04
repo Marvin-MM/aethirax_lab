@@ -10,6 +10,7 @@ import { CsrfInput, SubmitButton } from '../components/form-bits';
 import { PasskeyAssertion } from '../components/passkey';
 import { ErrorSummary } from '../components/ui/error-summary';
 import { Field } from '../components/ui/field';
+import { PasswordField } from '../components/ui/password-field';
 import { formErrorList } from '../lib/form-errors';
 import { jsonField, loadStep, submitStep, type ActionData } from '../lib/interaction.server';
 import { useStepForm } from '../lib/use-step-form';
@@ -53,7 +54,7 @@ export default function LinkAccount() {
       <Form method="post" {...getFormProps(form)} className="space-y-4">
         <CsrfInput token={csrfToken} />
         <Field {...getInputProps(fields.email, { type: 'email' })} label={t('fields.email')} autoComplete="username" required errors={formErrorList(t, fields.email.errors)} />
-        <Field {...getInputProps(fields.password, { type: 'password' })} label={t('fields.password')} autoComplete="current-password" required errors={formErrorList(t, fields.password.errors)} />
+        <PasswordField {...getInputProps(fields.password, { type: 'password' })} label={t('fields.password')} autoComplete="current-password" required errors={formErrorList(t, fields.password.errors)} />
         <SubmitButton block intent="password" pendingLabel={t('common.working')}>{t('linkAccount.submit')}</SubmitButton>
       </Form>
       <PasskeyAssertion optionsUrl={`/interaction/passkey-options?interaction=${encodeURIComponent(interactionId)}`} csrfToken={csrfToken} label={t('linkAccount.passkey')} />

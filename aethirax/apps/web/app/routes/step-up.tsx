@@ -10,6 +10,7 @@ import { CsrfInput, SubmitButton } from '../components/form-bits';
 import { PasskeyAssertion } from '../components/passkey';
 import { ErrorSummary } from '../components/ui/error-summary';
 import { Field } from '../components/ui/field';
+import { PasswordField } from '../components/ui/password-field';
 import { config } from '../lib/config.server';
 import { formErrorList } from '../lib/form-errors';
 import { jsonField, type ActionData } from '../lib/interaction.server';
@@ -58,7 +59,7 @@ export default function StepUp() {
         <Form method="post" {...getFormProps(form)} className="space-y-4">
           <CsrfInput token={csrfToken} />
           <input type="text" name="username" autoComplete="username" hidden readOnly />
-          <Field {...getInputProps(fields.password, { type: 'password' })} label={t('fields.password')} autoComplete="current-password" required errors={formErrorList(t, fields.password.errors)} />
+          <PasswordField {...getInputProps(fields.password, { type: 'password' })} label={t('fields.password')} autoComplete="current-password" required errors={formErrorList(t, fields.password.errors)} />
           {stepUp.password_requires_code ? (
             <Field {...getInputProps(fields.code, { type: 'text' })} label={t('stepUp.code')} description={t('stepUp.codeHelp')} inputMode="numeric" autoComplete="one-time-code" errors={formErrorList(t, fields.code.errors)} />
           ) : null}

@@ -16,7 +16,7 @@ test('register a passkey, sign out, sign back in with it (no username)', async (
   await page.goto(`${ORIGIN}/account/security`);
   await page.getByRole('button', { name: 'Add a passkey' }).click();
   await expect(page.getByText('Passkey added.')).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Remove passkey/ })).toHaveCount(1);
+  await expect(page.locator('summary[aria-label^="Remove passkey"]')).toHaveCount(1);
   await expectAccessible(page);
 
   // Sign out of Aethirax, then sign in with the passkey alone.

@@ -50,6 +50,9 @@ export function SecurityCodePage({ kind, turnstileSiteKey }: { kind: 'report' | 
         {actionData?.challenge ? <Turnstile siteKey={turnstileSiteKey} /> : null}
         <SubmitButton block variant={kind === 'report' ? 'danger' : 'primary'} pendingLabel={t('common.working')}>{t(`securityCode.${kind}.submit`)}</SubmitButton>
       </Form>
+      <p className="border-t border-line pt-4 text-sm">
+        <Link className="link" to="/login">{t('common.backToSignIn')}</Link>
+      </p>
     </AuthLayout>
   );
 }

@@ -7,6 +7,7 @@ import { AuthLayout } from '../components/auth-layout';
 import { CodeField, SubmitButton } from '../components/form-bits';
 import { ErrorSummary } from '../components/ui/error-summary';
 import { Field } from '../components/ui/field';
+import { PasswordField } from '../components/ui/password-field';
 import { formErrorList } from '../lib/form-errors';
 import { submitStandalone, type ActionData } from '../lib/interaction.server';
 import { useStepForm } from '../lib/use-step-form';
@@ -37,7 +38,7 @@ export function ResetForm({ email }: { email?: string }) {
           <Field {...getInputProps(fields.email, { type: 'email' })} label={t('fields.email')} autoComplete="username" required errors={formErrorList(t, fields.email.errors)} />
         )}
         <CodeField id={fields.code.id} name={fields.code.name} label={t('fields.code')} description={t('reset.codeHelp')} errors={formErrorList(t, fields.code.errors)} />
-        <Field {...getInputProps(fields.new_password, { type: 'password' })} label={t('fields.newPassword')} description={t('signup.passwordHelp')} autoComplete="new-password" required errors={formErrorList(t, fields.new_password.errors)} />
+        <PasswordField {...getInputProps(fields.new_password, { type: 'password' })} label={t('fields.newPassword')} description={t('signup.passwordHelp')} autoComplete="new-password" required errors={formErrorList(t, fields.new_password.errors)} />
         <SubmitButton block pendingLabel={t('common.working')}>{t('reset.submit')}</SubmitButton>
       </Form>
     </>

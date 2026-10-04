@@ -36,7 +36,7 @@ export default function Profile() {
       {actionData?.saved ? <Alert tone="success">{t('account.profile.saved')}</Alert> : null}
       <ErrorSummary errors={formErrorList(t, form.errors).map((message) => ({ message }))} />
       <Section title={t('account.profile.nameTitle')}>
-        <Form method="post" {...getFormProps(form)} className="space-y-4">
+        <Form method="post" {...getFormProps(form)} className="max-w-2xl space-y-4">
           <CsrfInput token={overview.csrf_token} />
           <div className="grid gap-4 sm:grid-cols-2">
             <Field {...getInputProps(fields.first_name, { type: 'text' })} defaultValue={fields.first_name.initialValue ?? overview.profile.first_name} label={t('fields.firstName')} autoComplete="given-name" required errors={formErrorList(t, fields.first_name.errors)} />

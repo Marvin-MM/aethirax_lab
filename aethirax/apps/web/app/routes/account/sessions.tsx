@@ -1,10 +1,11 @@
 import { parseWithZod } from '@conform-to/zod/v4';
 import type { SessionView } from '@aethirax/contracts';
 import { useTranslation } from 'react-i18next';
-import { data, Form, redirect, useActionData, useLoaderData } from 'react-router';
+import { Monitor, Smartphone } from 'lucide-react';
+import { data, redirect, useActionData, useLoaderData } from 'react-router';
 import { z } from 'zod';
 import type { Route } from './+types/sessions';
-import { CsrfInput, SubmitButton } from '../../components/form-bits';
+import { ConfirmAction } from '../../components/confirm-action';
 import { PortalPage, Section } from '../../components/portal-page';
 import { Alert } from '../../components/ui/alert';
 import { ErrorSummary } from '../../components/ui/error-summary';
@@ -36,6 +37,12 @@ export async function action(args: Route.ActionArgs) {
   return data({ notice: 'session_revoked' }, { headers: r.headers });
 }
 
+/** A phone or tablet icon when the user agent says so; a computer otherwise. */
+function DeviceIcon({ device }: { device: string }) {
+  const Icon = /iPhone|Android|Mobile|iPad|Tablet/i.test(device) ? Smartphone : Monitor;
+  return <Icon aria-hidden="true" className="size-5 text-ink-muted" />;
+}
+
 export default function Sessions() {
   const { t } = useTranslation();
   const format = useFormatter();
@@ -49,33 +56,47 @@ export default function Sessions() {
       <Section title={t('account.sessions.listTitle')}>
         <ul className="divide-y divide-line">
           {sessions.map((s) => (
-            <li key={s.handle} className="flex flex-wrap items-start justify-between gap-3 py-3">
-              <div className="space-y-0.5 text-sm">
-                <p className="font-medium">
-                  {s.device}
-                  {s.is_current ? <span className="ml-2 rounded bg-success-surface px-1.5 py-0.5 text-xs text-success">{t('account.sessions.current')}</span> : null}
-                </p>
-                <p className="text-ink-muted">{[s.location, s.ip_address].filter(Boolean).join(' · ') || t('account.sessions.unknownLocation')}</p>
-                <p className="text-ink-muted">{t('account.sessions.lastActive', { date: format.dateTime(s.last_active_at) })}</p>
-                {s.apps.length > 0 ? <p className="text-ink-muted">{t('account.sessions.apps', { apps: s.apps.map((a) => a.name).join(', ') })}</p> : null}
+            <li key={s.handle} className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex min-w-0 gap-3">
+                <div className="mt-0.5 shrink-0"><DeviceIcon device={s.device} /></div>
+                <div className="min-w-0 space-y-0.5 text-sm">
+                  <p className="flex flex-wrap items-center gap-2 font-medium">
+                    <span className="break-words">{s.device}</span>
+                    {s.is_current ? <span className="rounded-full bg-success-surface px-2 py-0.5 text-xs font-medium text-success">{t('account.sessions.current')}</span> : null}
+                  </p>
+                  <p className="text-ink-muted">{[s.location, s.ip_address].filter(Boolean).join(' · ') || t('account.sessions.unknownLocation')}</p>
+                  <p className="text-ink-muted">{t('account.sessions.lastActive', { date: format.dateTime(s.last_active_at) })}</p>
+                  {s.apps.length > 0 ? <p className="text-ink-muted">{t('account.sessions.apps', { apps: s.apps.map((a) => a.name).join(', ') })}</p> : null}
+                </div>
               </div>
-              <Form method="post">
-                <CsrfInput token={csrf_token} />
-                <input type="hidden" name="handle" value={s.handle} />
-                <SubmitButton variant={s.is_current ? 'secondary' : 'danger'} intent="revoke" {...(!s.is_current && { 'aria-label': t('account.sessions.revokeNamed', { device: s.device }) })}>
-                  {s.is_current ? t('account.sessions.signOutHere') : t('account.sessions.revoke')}
-                </SubmitButton>
-              </Form>
+              <div className="shrink-0">
+                <ConfirmAction
+                  csrfToken={csrf_token}
+                  intent="revoke"
+                  fields={{ handle: s.handle }}
+                  variant={s.is_current ? 'secondary' : 'danger'}
+                  label={s.is_current ? t('account.sessions.signOutHere') : t('account.sessions.revoke')}
+                  {...(!s.is_current && { accessibleLabel: t('account.sessions.revokeNamed', { device: s.device }) })}
+                  message={s.is_current ? t('account.sessions.confirmHere') : t('account.sessions.confirmRevoke', { device: s.device })}
+                  confirmLabel={s.is_current ? t('account.sessions.signOutHere') : t('account.sessions.revoke')}
+                />
+              </div>
             </li>
           ))}
         </ul>
-        {others > 0 ? (
-          <Form method="post">
-            <CsrfInput token={csrf_token} />
-            <SubmitButton variant="secondary" intent="revoke-others">{t('account.sessions.revokeOthers')}</SubmitButton>
-          </Form>
-        ) : null}
       </Section>
+      {others > 0 ? (
+        <Section title={t('account.sessions.othersTitle')} description={t('account.sessions.othersHelp', { count: others })}>
+          <ConfirmAction
+            csrfToken={csrf_token}
+            intent="revoke-others"
+            align="start"
+            label={t('account.sessions.revokeOthers')}
+            message={t('account.sessions.confirmOthers', { count: others })}
+            confirmLabel={t('account.sessions.revokeOthers')}
+          />
+        </Section>
+      ) : null}
     </PortalPage>
   );
 }

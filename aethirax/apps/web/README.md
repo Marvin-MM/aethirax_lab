@@ -83,3 +83,28 @@ The end-to-end stack uses the `aethirax_e2e` database (reset on every run), Redi
 | `dev.ts` | Development server: Vite middleware mode, the shared pipeline, backend forwarding |
 | `server/pipeline.ts` | Request pipeline shared by both: same-origin actions, load context, security headers |
 | `e2e/*` | Playwright specs, the stack runner and helpers |
+
+## UI patterns
+
+- **Confirm destructive actions** with `ConfirmAction` (`app/components/confirm-action.tsx`). Signing out a device, disconnecting an app, removing a passkey or the authenticator app, regenerating recovery codes and removing the recovery e-mail all use it. It is a `<details>` disclosure, so it works without JavaScript; with JavaScript it adds Cancel, Escape and click-outside. Account deletion asks the user to type their e-mail address.
+- **JavaScript-only controls** (passkeys, copy, download, show password) must never shift the layout or leave a dead button:
+  - render them in place, disabled, until hydration (`useHydrated`, `useWebAuthnSupport`);
+  - mark them `.needs-js` (hidden under `@media (scripting: none)`);
+  - explain the alternative with `.no-js-only`.
+
+  The structure around an input must not change at hydration, or the input re-mounts and loses what was typed (see `tests/components/password-field.test.tsx`).
+- **Feedback goes next to the control that was used.** On the Security page, notices and new recovery codes render in their own section; one-time codes are scrolled into view and focused.
+- **Responsive portal:**
+  - from `md` up, a sticky sidebar;
+  - below it, a sticky top bar with a `<details>` menu that closes on navigation.
+
+  `e2e/ui.spec.ts` checks for horizontal overflow at 320 px.
+
+## Brand assets
+
+`public/aethirax*.png` and the original icons are the source artwork. `public/brand/` holds the optimised derivatives the pages use, regenerated with `python3 apps/web/scripts/brand-assets.py` (Pillow):
+
+- **Logos:** wordmark and mark, light and dark, at 2x display size. The `Logo` component picks the variant per `prefers-color-scheme`.
+- **Icons:** the mark on a dark tile, so the favicon stays visible on light and dark tab strips (the supplied icons are white on transparent).
+- **App icons:** an opaque apple-touch icon, plus Android icons including a maskable one referenced from `public/site.webmanifest`.
+
